@@ -46,3 +46,6 @@ next-env.d.ts
 
 # local Postgres cluster, blob files, logs
 /.data/
+
+# demo recordings
+/demo/out/
