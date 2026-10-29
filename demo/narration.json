@@ -1,0 +1,17 @@
+[
+  { "id": "intro", "caption": "", "speech": "AI shopping agents can't tell a real seller from a copy. Photos, storefronts and certificates are easy to clone. VeriChainX gives agents proof, on Solana." },
+  { "id": "ask", "caption": "A shopper asks their agent for a bag. Merchants' agents answer with signed offers.", "speech": "A shopper asks their agent for an everyday bag under four hundred dollars. Merchants' agents answer with signed offers." },
+  { "id": "tools", "caption": "Muse Spark drives the tools: seller domains, offer signatures, NFT owners on Solana devnet, origin records and photos.", "speech": "Muse Spark runs the checks: seller domains, offer signatures, who holds each NFT on Solana, origin records and photos." },
+  { "id": "ranked", "caption": "Every offer comes back ranked, with evidence. The labels come from code, not the model.", "speech": "Every offer comes back ranked, with evidence. The labels are enforced in code, not left to the model." },
+  { "id": "copy", "caption": "A copier lists the real tote's NFT at $149. The NFT is in the maker's wallet, not the copier's.", "speech": "Here's a copier, listing the real tote's NFT for a hundred and forty-nine dollars. But that NFT is in the maker's wallet, not the copier's." },
+  { "id": "avoid", "caption": "So the agent says Avoid, and the server won't build a purchase for it.", "speech": "So the agent says avoid, and the server won't build a purchase for it." },
+  { "id": "genuine", "caption": "The genuine items pass every check. Buying takes one wallet signature.", "speech": "The genuine tote passes every check. Buying it takes one wallet signature." },
+  { "id": "onetx", "caption": "One transaction: USDC to the maker, a 1% fee to the network, and the item's NFT to the buyer.", "speech": "One transaction sends USDC to the maker, a one percent fee to the network, and the item's NFT to the buyer." },
+  { "id": "matched", "caption": "The order is matched on chain by its reference key.", "speech": "The order is matched on chain by its reference key." },
+  { "id": "paid", "caption": "Paid. The NFT is in the buyer's wallet.", "speech": "Paid. The NFT is now in the buyer's wallet." },
+  { "id": "explorer", "caption": "On Solana devnet: one transaction with the USDC transfer, the fee, the Core NFT transfer and the order memo.", "speech": "On the Solana explorer, it's all one transaction: the USDC transfer, the fee, the NFT transfer, and the order memo." },
+  { "id": "record", "caption": "The item's public record: who made it, who owns it now, and the origin record anyone can re-check.", "speech": "The item's public record shows who made it, who owns it now, and an origin record anyone can check." },
+  { "id": "hash", "caption": "The registration hash is anchored on Solana and recomputed from the stored record.", "speech": "The registration hash is anchored on Solana, and recomputed from the stored record." },
+  { "id": "marks", "caption": "At registration, Muse Spark picked the maker's marks and SAM 3.1 cropped them. Agents compare every listing against these.", "speech": "At registration, Muse Spark picked the maker's marks, and SAM three point one cropped them. Agents compare every listing against these." },
+  { "id": "close", "caption": "", "speech": "VeriChainX. Verified sellers, and ownership that moves with payment, for AI shopping agents. Live on Solana devnet." }
+]
