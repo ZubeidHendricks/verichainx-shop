@@ -2,7 +2,7 @@ import { put } from "@vercel/blob";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { appUrl, env } from "./env";
+import { appUrl, baseUrl, env } from "./env";
 
 // Photos, fingerprint crops and NFT metadata JSON (§6). Vercel Blob when BLOB_READ_WRITE_TOKEN is set,
 // otherwise files under .data/blob served by /api/files/<path>.
@@ -40,7 +40,7 @@ export function localPath(url: string): string | null {
   try {
     const u = new URL(url);
     if (!u.pathname.startsWith("/api/files/")) return null;
-    if (u.origin !== new URL(env().APP_URL).origin) return null;
+    if (u.origin !== new URL(baseUrl()).origin) return null;
     const rel = decodeURIComponent(u.pathname.slice("/api/files/".length));
     const file = path.join(LOCAL_ROOT, rel);
     return file.startsWith(LOCAL_ROOT + path.sep) ? file : null;

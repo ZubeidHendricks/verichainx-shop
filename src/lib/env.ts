@@ -30,7 +30,8 @@ const schema = z.object({
   SESSION_SECRET: hex32,
   DATABASE_URL: z.string().min(1),
   BLOB_READ_WRITE_TOKEN: z.string().optional(),
-  APP_URL: z.url().default("http://localhost:3000"),
+  // Unset on Vercel: the deployment's own URL is used.
+  APP_URL: z.url().optional(),
   AI_MODEL: z.string().default("meta/muse-spark-1.3"),
   AI_FALLBACK_MODEL: z.string().optional(),
   AI_VISION_MODEL: z.string().default("meta/muse-spark-1.3"),
@@ -82,8 +83,14 @@ export function usdcMint() {
 
 export const treasury = () => new PublicKey(env().TREASURY_PUBKEY);
 
-export function appUrl(path = "") {
-  return new URL(path, env().APP_URL).toString();
+export function baseUrl(): string {
+  if (env().APP_URL) return env().APP_URL!;
+  const host = process.env.VERCEL_ENV === "production" ? process.env.VERCEL_PROJECT_PRODUCTION_URL : process.env.VERCEL_URL;
+  return host ? `https://${host}` : "http://localhost:3000";
+}
+
+export function appUrl(path = ""): string {
+  return new URL(path, baseUrl()).toString();
 }
 
 // Service keys from §7.5. On mainnet these move to KMS.

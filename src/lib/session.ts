@@ -3,7 +3,7 @@ import { and, eq, gt, isNull } from "drizzle-orm";
 
 import { db, schema } from "@/db";
 import { hmacHex, randomToken, safeEqual } from "./crypto";
-import { env } from "./env";
+import { baseUrl, env } from "./env";
 
 const COOKIE = "vcx_session";
 const TTL_SECONDS = 7 * 24 * 3600;
@@ -30,7 +30,7 @@ export async function setMerchantSession(merchantId: string) {
   (await cookies()).set(COOKIE, sealSession(merchantId), {
     httpOnly: true,
     sameSite: "lax",
-    secure: env().APP_URL.startsWith("https://"),
+    secure: baseUrl().startsWith("https://"),
     path: "/",
     maxAge: TTL_SECONDS,
   });
