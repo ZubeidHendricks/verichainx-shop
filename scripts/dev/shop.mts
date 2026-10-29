@@ -1,0 +1,13 @@
+import { config } from "dotenv";
+config({ path: ".env.local", quiet: true });
+const { shop } = await import("@/lib/agent/buyer");
+const { closeDb } = await import("@/db");
+const engine = (process.argv[3] as "llm" | "scripted") ?? "scripted";
+const t = Date.now();
+const r = await shop({ message: process.argv[2] ?? "everyday bag under $400", engine });
+console.log(`engine=${r.engine} ${(Date.now() - t) / 1000}s tokens=${r.tokens.in}/${r.tokens.out} $${r.tokens.cost_usd.toFixed(4)}`);
+for (const s of r.trace) console.log(`  ${s.step}. ${s.tool} ${JSON.stringify(s.input).slice(0, 60)} (${s.ms}ms)`);
+for (const o of r.offers) console.log(`#${o.rank} [${o.recommendation}] ${o.offer.seller.name}: ${o.offer.title} $${o.offer.price} — ${o.reason} | product ${o.verification?.product_score} risk ${o.verification?.seller_risk} photos: ${o.verification?.checks.photos.summary.slice(0, 120)}`);
+console.log("declines:", r.declines.map((d) => `${d.name}: ${d.reason}`).join(" | "));
+console.log("ANSWER:", r.answer);
+await closeDb();
