@@ -2,6 +2,7 @@
 
 import type { StoreOffer } from "@/lib/agent/buyer";
 import { formatPrice } from "@/lib/market/shopify-catalog";
+import { ScoreCard } from "./ScoreCard";
 import { Hallmark } from "./Hallmark";
 
 const LABEL: Record<StoreOffer["recommendation"], string> = {
@@ -20,7 +21,7 @@ export function StoreCard({ s, index }: { s: StoreOffer; index: number }) {
   const ring = [
     "shopify store",
     s.store.public_domain.endsWith(".myshopify.com") ? "no own domain" : age !== null ? `domain ${Math.floor(age)}y` : "domain age ?",
-    s.check.partner ? "verichainx maker" : "no nft",
+    s.check.dropship.level === "likely" ? "dropshipped" : s.check.partner ? "verichainx maker" : "no nft",
   ];
   return (
     <article
@@ -52,6 +53,7 @@ export function StoreCard({ s, index }: { s: StoreOffer; index: number }) {
           )}
         </p>
         <p className="mt-2 text-[0.9375rem]">{s.reason}</p>
+        <ScoreCard card={s.scorecard} />
 
         <details className="mt-3">
           <summary className="cursor-pointer text-sm font-semibold">Checks ({s.check.evidence.length})</summary>

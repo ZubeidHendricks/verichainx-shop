@@ -15,6 +15,8 @@ const WORKING = [
   "Searching real Shopify stores",
   "Checking signatures and NFT owners on Solana",
   "Checking each store's domain, reviews and refund policy",
+  "Looking for dropship signs",
+  "Scoring authenticity, quality, value and delivery",
   "Comparing photos with origin marks",
   "Ranking",
 ];
@@ -205,7 +207,7 @@ function AgentTurn({ r, onPick, live }: { r: ShopResult; onPick: (text: string) 
           <div>
             <h2 className="display text-2xl">From real stores</h2>
             <p className="text-sm text-[var(--ink-soft)]">
-              Found in Shopify&apos;s catalog{r.brief.ships_to ? `, shipping to ${r.brief.ships_to}` : ""}. Checked on domain, reviews and refund policy. You buy on the store&apos;s own checkout; there&apos;s no ownership NFT.
+              Found in Shopify&apos;s catalog{r.brief.ships_to ? `, shipping to ${r.brief.ships_to}` : ""}. Checked on domain, reviews, refund policy and dropship signs, and scored. You buy on the store&apos;s own checkout; there&apos;s no ownership NFT.
             </p>
           </div>
           {r.stores.map((s, i) => (

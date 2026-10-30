@@ -120,6 +120,12 @@ describe("3 · agent shopping", () => {
     // Real Shopify stores are searched alongside the makers, each with its own checks.
     expect(r.stores.length).toBeGreaterThan(0);
     expect(r.stores.every((s) => s.check.evidence.some((e) => e.id === "DOMAIN"))).toBe(true);
+    // Every result carries a scorecard; within a label, a higher overall score never ranks lower.
+    for (const list of [r.offers, r.stores] as { recommendation: string; scorecard: { overall: number; rows: unknown[] } }[][]) {
+      expect(list.every((x) => x.scorecard.rows.length === 5)).toBe(true);
+      for (let i = 1; i < list.length; i++) if (list[i].recommendation === list[i - 1].recommendation) expect(list[i - 1].scorecard.overall + 5).toBeGreaterThanOrEqual(list[i].scorecard.overall);
+    }
+    expect(r.stores.every((s) => s.check.evidence.some((e) => e.id === "DROPSHIP"))).toBe(true);
   });
 
   it("asks what it needs before searching, then continues in the same session", async () => {

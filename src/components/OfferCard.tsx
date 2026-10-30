@@ -4,6 +4,7 @@ import Link from "next/link";
 
 import type { RankedOffer } from "@/lib/agent/buyer";
 import { BuyButton } from "./BuyButton";
+import { ScoreCard } from "./ScoreCard";
 import { Hallmark, ringFor } from "./Hallmark";
 
 const LABEL: Record<RankedOffer["recommendation"], string> = {
@@ -39,6 +40,7 @@ export function OfferCard({ o, index }: { o: RankedOffer; index: number }) {
           {o.offer.kind === "resale" && <span> · resale</span>}
         </p>
         <p className="mt-2 text-[0.9375rem]">{o.reason}</p>
+        <ScoreCard card={o.scorecard} />
         {o.offer.pitch && !bad && <p className="mt-2 text-sm italic text-[var(--ink-soft)]">“{o.offer.pitch}”</p>}
 
         {v && (

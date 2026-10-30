@@ -1,11 +1,12 @@
 // Checks for real stores found in Shopify's catalog. There is no NFT or origin record to check, so the
 // label rests on what can be known about the store: its own domain and how long it has existed, the
-// product's reviews, a published refund policy, replica wording, and whether the store is a registered
-// VeriChainX maker. As with network offers, the label is computed here, never by the model.
+// product's reviews, a published refund policy, replica wording, signs of dropshipping (dropship.ts), and
+// whether the store is a registered VeriChainX maker. As with network offers, the label is computed here, never by the model.
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import { db, schema } from "@/db";
 import type { StoreProduct } from "../market/shopify-catalog";
+import { dropshipCheck, dropshipReason, storeFacts, type DropshipCheck, type StoreFacts } from "./dropship";
 import { REPLICA_TERMS, type Evidence, type Recommendation } from ".";
 
 export type StoreCheck = {
@@ -14,6 +15,10 @@ export type StoreCheck = {
   reasons: string[];
   domain_age_years: number | null;
   partner: { merchant_id: string; name: string } | null;
+  brand: string | null;
+  brand_own_store: boolean;
+  replica: boolean;
+  dropship: DropshipCheck;
 };
 
 const YEAR = 365.25 * 24 * 3600 * 1000;
@@ -88,13 +93,18 @@ export function brandIn(text: string) {
   return BRANDS.find(([, re]) => re.test(text))?.[0] ?? null;
 }
 
-export async function checkStore(p: StoreProduct, deps: { age?: (d: string) => Promise<number | null>; partner?: (d: string) => Promise<StoreCheck["partner"]> } = {}): Promise<StoreCheck> {
+export async function checkStore(
+  p: StoreProduct,
+  deps: { age?: (d: string) => Promise<number | null>; partner?: (d: string) => Promise<StoreCheck["partner"]>; facts?: (p: StoreProduct) => Promise<StoreFacts> } = {},
+): Promise<StoreCheck> {
   const domain = p.store.public_domain;
   const ownDomain = !domain.endsWith(".myshopify.com");
-  const [age, partner] = await Promise.all([
+  const [age, partner, facts] = await Promise.all([
     ownDomain ? (deps.age ?? domainAgeYears)(domain) : Promise.resolve(null),
     (deps.partner ?? partnerFor)(domain).catch(() => null),
+    (deps.facts ?? ((x: StoreProduct) => storeFacts(x)))(p).catch((): StoreFacts => ({ product: null, catalog: null, shipping: null })),
   ]);
+  const dropship = dropshipCheck(p, facts);
   const text = `${p.title} ${p.description}`;
   const brand = brandIn(text);
   const brandKey = brand?.toLowerCase().replace(/[^a-z]/g, "") ?? "";
@@ -132,6 +142,7 @@ export async function checkStore(p: StoreProduct, deps: { age?: (d: string) => P
             : ({ id: "BRAND", check: "seller", ok: null, text: `Sells ${brand}-branded items but isn't ${brand}'s own store; whether it's an authorised seller can't be checked` } as Evidence),
         ]
       : []),
+    ...dropship.evidence,
     partner
       ? { id: "ORIGIN", check: "origin", ok: true, text: `Registered VeriChainX maker (${partner.name}): its items can be verified on Solana` }
       : { id: "ORIGIN", check: "origin", ok: null, text: "No ownership NFT: buy on the store's own checkout" },
@@ -142,8 +153,9 @@ export async function checkStore(p: StoreProduct, deps: { age?: (d: string) => P
   if (replica) {
     recommendation = "avoid";
     reasons.push(replica === COPY_HINTS ? `${brand} item described with copy-seller wording` : "listing uses replica wording");
-  } else if (brandRisk || !ownDomain || (age !== null && age < 1) || (p.rating && p.rating.value < 3.5)) {
+  } else if (dropship.level === "likely" || brandRisk || !ownDomain || (age !== null && age < 1) || (p.rating && p.rating.value < 3.5)) {
     recommendation = "caution";
+    if (dropship.level === "likely") reasons.push(dropshipReason(dropship));
     if (brandRisk) reasons.push(`${brand} item from a store that isn't ${brand}'s; authorisation unconfirmed`);
     if (!ownDomain) reasons.push("no domain of its own");
     if (age !== null && age < 1) reasons.push("domain under a year old");
@@ -157,5 +169,6 @@ export async function checkStore(p: StoreProduct, deps: { age?: (d: string) => P
     if (age === null) reasons.push("domain age unknown");
     if (!p.store.refund_policy) reasons.push("no refund policy listed");
   }
-  return { recommendation, evidence, reasons, domain_age_years: age, partner };
+  if (dropship.level === "possible" && recommendation !== "avoid") reasons.push(dropshipReason(dropship));
+  return { recommendation, evidence, reasons, domain_age_years: age, partner, brand, brand_own_store: brandOwnStore, replica: Boolean(replica), dropship };
 }

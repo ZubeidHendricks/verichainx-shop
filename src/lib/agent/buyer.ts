@@ -15,6 +15,7 @@ import { serviceAgentKey, serviceAgentPubkey } from "../market/merchants";
 import { offerUrls } from "../market/offers";
 import { formatPrice, searchCatalog, type StoreProduct } from "../market/shopify-catalog";
 import { rankOf, verifyOffer, type Recommendation, type Verification } from "../verify";
+import { makerScorecard, storeScorecard, type Scorecard } from "../verify/scorecard";
 import { checkStore, type StoreCheck } from "../verify/store";
 import { signEnvelope, solanaAccount, verifySolanaEnvelope, type DeclineBody, type Envelope, type NeedBody, type OfferBody } from "./envelope";
 import { answerNeed, budgetFrom, hostedMerchants } from "./merchant";
@@ -32,6 +33,7 @@ export type RankedOffer = {
   recommendation: Recommendation;
   reason: string;
   rank: number;
+  scorecard: Scorecard;
 };
 
 export type Turn = { role: "shopper" | "agent"; text: string };
@@ -39,7 +41,7 @@ export type Turn = { role: "shopper" | "agent"; text: string };
 // What the agent has understood so far; carried from turn to turn.
 export type Brief = { item?: string; budget_usd?: number; size?: string; ships_to?: string };
 
-export type StoreOffer = StoreProduct & { check: StoreCheck; recommendation: Recommendation; reason: string; rank: number };
+export type StoreOffer = StoreProduct & { check: StoreCheck; recommendation: Recommendation; reason: string; rank: number; scorecard: Scorecard };
 
 export type ShopResult = {
   run_id: string;
@@ -242,8 +244,23 @@ async function checkStoreTool(run: Run, storeId: string) {
     const s = run.stores.get(storeId);
     if (!s) return { error: "unknown store_id" };
     const c = await s.check;
-    return { label: c.recommendation, evidence: c.evidence.map((e) => `${e.id}: ${e.text}`), reasons: c.reasons };
+    const card = storeScorecard(s.product, c, peerPrices(run, s.product.currency));
+    return {
+      label: c.recommendation,
+      dropship: c.dropship.level,
+      scores: Object.fromEntries([["overall", card.overall], ...card.rows.map((r) => [r.key, r.score === null ? `? (${r.note})` : `${r.score} (${r.note})`])]),
+      evidence: c.evidence.map((e) => `${e.id}: ${e.text}`),
+      reasons: c.reasons,
+    };
   });
+}
+
+// Prices, in minor units, of everything found in this run in one currency (makers' USDC counts as USD):
+// what the value score compares against.
+function peerPrices(run: Run, currency: string) {
+  const prices = [...run.stores.values()].filter((s) => s.product.currency === currency).map((s) => s.product.price_minor);
+  if (currency === "USD") for (const o of run.offers.values()) prices.push(Math.round(Number(o.envelope.body.price) * 100));
+  return prices;
 }
 
 async function rankStores(run: Run, order: Map<string, number>, reasons: Map<string, string>) {
@@ -252,13 +269,16 @@ async function rankStores(run: Run, order: Map<string, number>, reasons: Map<str
     const check = await s.check;
     const modelReason = reasons.get(id);
     const reason = check.recommendation === "avoid" ? check.reasons.join("; ") : (modelReason ?? check.reasons.join("; "));
-    rows.push({ ...s.product, check, recommendation: check.recommendation, reason, rank: 0 });
+    const scorecard = storeScorecard(s.product, check, peerPrices(run, s.product.currency));
+    rows.push({ ...s.product, check, recommendation: check.recommendation, reason, rank: 0, scorecard });
   }
+  // Within a label, the scorecard decides; the model's order only breaks near-ties (within 5 points).
   rows.sort(
     (a, b) =>
       rankOf(a.recommendation) - rankOf(b.recommendation) ||
+      (Math.abs(b.scorecard.overall - a.scorecard.overall) > 5 ? b.scorecard.overall - a.scorecard.overall : 0) ||
       (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99) ||
-      (b.rating?.count ?? 0) - (a.rating?.count ?? 0),
+      b.scorecard.overall - a.scorecard.overall,
   );
   rows.forEach((r, i) => (r.rank = i + 1));
   run.storeRanked = rows;
@@ -290,21 +310,23 @@ async function present(run: Run, ranked: { offer_id: string; reason: string }[])
         recommendation,
         reason,
         rank: 0,
+        scorecard: makerScorecard(o.envelope.body, v, recommendation, peerPrices(run, "USD")),
       });
     }
     rows.sort(
       (a, b) =>
         rankOf(a.recommendation) - rankOf(b.recommendation) ||
+        (Math.abs(b.scorecard.overall - a.scorecard.overall) > 5 ? b.scorecard.overall - a.scorecard.overall : 0) ||
         (order.get(a.offer.offer_id) ?? 99) - (order.get(b.offer.offer_id) ?? 99) ||
-        (b.verification?.product_score ?? 0) - (a.verification?.product_score ?? 0) ||
+        b.scorecard.overall - a.scorecard.overall ||
         Number(BigInt(a.offer.price_units) - BigInt(b.offer.price_units)),
     );
     rows.forEach((r, i) => (r.rank = i + 1));
     run.ranked = rows;
     const stores = await rankStores(run, order, reasons);
     return [
-      ...rows.map((r) => ({ rank: r.rank, offer_id: r.offer.offer_id, title: r.offer.title, seller: r.offer.seller.name, label: r.recommendation, reason: r.reason })),
-      ...stores.map((r) => ({ rank: r.rank, store_id: r.id, title: r.title, store: r.store.public_domain, label: r.recommendation, reason: r.reason })),
+      ...rows.map((r) => ({ rank: r.rank, offer_id: r.offer.offer_id, title: r.offer.title, seller: r.offer.seller.name, label: r.recommendation, score: r.scorecard.overall, reason: r.reason })),
+      ...stores.map((r) => ({ rank: r.rank, store_id: r.id, title: r.title, store: r.store.public_domain, label: r.recommendation, score: r.scorecard.overall, reason: r.reason })),
     ];
   });
 }
@@ -424,11 +446,13 @@ function scriptedAnswer(run: Run) {
   const topStore = stores[0];
   if (topStore) {
     parts.push(
-      `From real stores: ${topStore.title}${topStore.variant_title ? ` (${topStore.variant_title})` : ""} at ${topStore.store.public_domain} for ${formatPrice(topStore.price_minor, topStore.currency)}${topStore.recommendation === "recommended" ? "" : `, with caution: ${topStore.reason}`}. You'd check out on the store; there's no ownership NFT.`,
+      `From real stores: ${topStore.title}${topStore.variant_title ? ` (${topStore.variant_title})` : ""} at ${topStore.store.public_domain} for ${formatPrice(topStore.price_minor, topStore.currency)}, scoring ${topStore.scorecard.overall}/100${topStore.recommendation === "recommended" ? "" : `, with caution: ${topStore.reason}`}. You'd check out on the store; there's no ownership NFT.`,
     );
   }
   const avoid = [...ranked.filter((r) => r.recommendation === "avoid").map((a) => `${a.offer.seller.name}'s ${a.offer.title} (${a.reason})`), ...(run.storeRanked ?? []).filter((s) => s.recommendation === "avoid").map((s) => `${s.store.public_domain}'s ${s.title} (${s.reason})`)];
   if (avoid.length) parts.push(`Avoid ${avoid.join("; ")}.`);
+  const dropped = stores.filter((s) => s.check.dropship.level === "likely").map((s) => s.store.public_domain);
+  if (dropped.length) parts.push(`${[...new Set(dropped)].join(", ")} look${dropped.length === 1 ? "s" : ""} dropshipped: a supplier ships the order, often slowly, so quality is harder to judge.`);
   if (parts.length) return parts.join(" ");
   return run.declines.length || run.stores.size === 0 ? "I couldn't find a match for that. Try describing it differently, or raise the budget." : "Nothing I found passed the checks.";
 }
@@ -445,12 +469,17 @@ Work in this order:
    - search_stores: real Shopify stores. Pass a concise product query, max_price_usd, ships_to as an
      ISO country code, and the size.
 3. Check every result in parallel: for VeriChainX offers verify_seller, verify_ownership, verify_item and
-   assess_seller_risk; for store results check_store.
+   assess_seller_risk; for store results check_store. check_store returns a scorecard (authentic, seller,
+   quality, value, delivery, each 0-100 with a note) and whether the store looks dropshipped.
 4. present_recommendations with every offer_id and store_id ranked best first, each with a one-sentence
-   reason citing the evidence. Don't start the reason with the label; the label is shown separately.
+   reason citing the evidence and the scorecard (e.g. strong reviews, slow delivery, likely dropshipped).
+   Don't start the reason with the label or quote score numbers; both are shown on the card. Within a label, results are
+   ordered by their overall score; your order only breaks near-ties.
 5. Only call prepare_purchase if the shopper asked to buy a VeriChainX offer.
-Then answer in at most four sentences: the best options and why, and anything to avoid. Say plainly that
-store items are bought on the store's own checkout and come with no ownership NFT.
+Then answer in at most four short sentences (under 90 words): the best one or two options and why, and
+what to be careful with. "Avoid" means only results labelled avoid; for caution say "be careful with". If
+stores look dropshipped, say so once and what it means (a supplier ships it, often slowly; quality is
+harder to judge). Say plainly that store items are bought on the store's own checkout with no ownership NFT.
 Never invent offers, prices or checks. Labels come from the checks; you cannot change them.`;
 
 function buildTools(run: Run): ToolSet {

@@ -11,16 +11,20 @@ export type StoreProduct = {
   id: string; // stable id for the agent: "store:<variant gid tail>"
   product_id: string;
   variant_id: string;
+  handle: string | null;
   title: string;
   variant_title: string | null;
   description: string;
+  // Option names ("Size", "Ships From") and the catalog's structured specs and features.
+  options: string[];
+  specs: string[];
   price_minor: number;
   currency: string;
   list_price_minor: number | null;
   photo: string | null;
   url: string | null;
   checkout_url: string;
-  store: { name: string; domain: string; public_domain: string; url: string | null; refund_policy: string | null };
+  store: { name: string; domain: string; public_domain: string; url: string | null; refund_policy: string | null; shipping_policy: string | null };
   rating: { value: number; count: number } | null;
 };
 
@@ -31,6 +35,7 @@ const variant = z
   .object({
     id: z.string(),
     title: z.string().nullish(),
+    url: z.string().nullish(),
     price: money,
     list_price: money.nullish(),
     checkout_url: z.string(),
@@ -45,10 +50,13 @@ const product = z
   .object({
     id: z.string(),
     title: z.string(),
+    handle: z.string().nullish(),
     description: z.union([z.string(), z.object({ plain: z.string().nullish(), html: z.string().nullish() }).passthrough()]).nullish(),
     url: z.string().nullish(),
     media: z.array(z.object({ type: z.string().nullish(), url: z.string() }).passthrough()).nullish(),
     rating: z.object({ value: z.number(), count: z.number() }).passthrough().nullish(),
+    options: z.array(z.object({ name: z.string() }).passthrough()).nullish(),
+    metadata: z.object({ tech_specs: z.array(z.string()).nullish(), top_features: z.array(z.string()).nullish() }).passthrough().nullish(),
     variants: z.array(variant).nullish(),
   })
   .passthrough();
@@ -58,6 +66,15 @@ const host = (u: string | null | undefined) => {
     return u ? new URL(u).hostname.replace(/^www\./, "") : null;
   } catch {
     return null;
+  }
+};
+const clean = (u: string) => {
+  try {
+    const url = new URL(u);
+    for (const k of [...url.searchParams.keys()]) if (k.startsWith("utm_") || k === "_gsid") url.searchParams.delete(k);
+    return url.toString();
+  } catch {
+    return u;
   }
 };
 const tail = (gid: string) => gid.split("/").pop() ?? gid;
@@ -83,28 +100,35 @@ export function toStoreProduct(raw: unknown, size?: string): StoreProduct | null
   if (!v) return null;
   const seller = v.seller ?? {};
   const domain = seller.domain ?? host(v.checkout_url) ?? "unknown";
+  // The product link usually sits on the variant; drop the catalog's tracking parameters.
+  const page = p.data.url ?? v.url ?? null;
+  const link = (type: RegExp) => seller.links?.find((l) => type.test(l.type ?? l.url))?.url ?? null;
   return {
     id: `store:${tail(v.id)}`,
     product_id: p.data.id,
     variant_id: v.id,
+    handle: p.data.handle ?? null,
     title: p.data.title,
     // Many stores repeat the product name as the variant title; only keep it when it says more.
     variant_title: v.title && v.title !== "Default Title" && !v.title.toLowerCase().includes(p.data.title.toLowerCase()) ? v.title : null,
     description: plain(p.data.description),
+    options: (p.data.options ?? []).map((o) => o.name),
+    specs: [...(p.data.metadata?.tech_specs ?? []), ...(p.data.metadata?.top_features ?? [])].slice(0, 12),
     price_minor: v.price.amount,
     currency: v.price.currency,
     list_price_minor: v.list_price && v.list_price.amount > v.price.amount ? v.list_price.amount : null,
     photo: p.data.media?.find((m) => !m.type || m.type === "image")?.url ?? null,
-    url: p.data.url ?? null,
+    url: page ? clean(page) : null,
     checkout_url: v.checkout_url,
     // The shop's own domain, as shoppers see it, comes from its product or checkout link; the catalog's
     // seller domain is often the *.myshopify.com one.
     store: {
       name: seller.name ?? domain,
       domain,
-      public_domain: host(p.data.url) ?? host(v.checkout_url) ?? domain,
+      public_domain: host(page) ?? host(v.checkout_url) ?? domain,
       url: seller.url ?? null,
-      refund_policy: seller.links?.find((l) => /refund|return/i.test(l.type ?? l.url))?.url ?? null,
+      refund_policy: link(/refund|return/i),
+      shipping_policy: link(/shipping/i),
     },
     rating: p.data.rating ? { value: p.data.rating.value, count: p.data.rating.count } : null,
   };
