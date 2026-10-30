@@ -137,7 +137,7 @@ export async function verifyOrigin(body: OfferBody, asset: AssetInfo | null): Pr
   return { status: ok ? "pass" : "fail", summary: ok ? "Origin record verified" : "Origin record fails", evidence: ev, record: (full?.payload as Record<string, unknown>) ?? null };
 }
 
-const REPLICA_TERMS = [/\b1\s*:\s*1\b/i, /mirror quality/i, /\breplica\b/i, /\binspired\b/i, /\bsuper ?fake\b/i, /\bAAA\b/, /\bdupe\b/i, /\bunbranded\b/i, /\bfactory direct\b/i];
+export const REPLICA_TERMS = [/\b1\s*:\s*1\b/i, /mirror quality/i, /\breplica\b/i, /\binspired\b/i, /\bsuper ?fake\b/i, /\bAAA\b/, /\bdupe\b/i, /\bunbranded\b/i, /\bfactory direct\b/i];
 
 export function listingTextCheck(body: OfferBody, originPrice: bigint | null): CheckResult & { risk: number } {
   const ev: Evidence[] = [];

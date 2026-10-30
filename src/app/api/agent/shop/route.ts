@@ -11,12 +11,14 @@ const body = z.object({
 
 export const maxDuration = 300;
 
-// §13: {message, session_id?} → trace, offers with verification, answer.
+// §13: {message, session_id?} → the agent's question, or trace, offers and store results with checks.
 export async function POST(req: Request) {
   try {
     rateLimit(`shop:${clientIp(req)}`, 10);
     const input = body.parse(await req.json());
-    return Response.json(jsonSafe(await shop(input)));
+    // Vercel's geolocation header; the agent confirms it before treating it as the shipping country.
+    const country = req.headers.get("x-vercel-ip-country")?.toUpperCase() || undefined;
+    return Response.json(jsonSafe(await shop({ ...input, country })));
   } catch (err) {
     return errorResponse(err);
   }

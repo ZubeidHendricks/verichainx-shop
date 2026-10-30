@@ -111,12 +111,25 @@ describe("2 · item registration", () => {
 
 describe("3 · agent shopping", () => {
   it("returns at least three offers with verified signatures and a trace of every tool", async () => {
-    const r = await shop({ message: "everyday bag under $100", engine: "scripted" });
+    const r = await shop({ message: "everyday bag under $100", engine: "scripted", country: "US" });
     const verified = r.offers.filter((o) => o.verification?.checks.seller.evidence.find((e) => e.id === "SIG")?.ok);
     expect(verified.length).toBeGreaterThanOrEqual(3);
     const tools = new Set(r.trace.map((s) => s.tool));
-    for (const t of ["discover_merchants", "request_offers", "verify_seller", "verify_ownership", "verify_item", "assess_seller_risk", "present_recommendations"]) expect(tools).toContain(t);
+    for (const t of ["discover_merchants", "request_offers", "search_stores", "verify_seller", "verify_ownership", "verify_item", "assess_seller_risk", "present_recommendations"]) expect(tools).toContain(t);
     expect(r.offers[0].recommendation).toBe("recommended");
+    // Real Shopify stores are searched alongside the makers, each with its own checks.
+    expect(r.stores.length).toBeGreaterThan(0);
+    expect(r.stores.every((s) => s.check.evidence.some((e) => e.id === "DOMAIN"))).toBe(true);
+  });
+
+  it("asks what it needs before searching, then continues in the same session", async () => {
+    const first = await shop({ message: "black tracksuit", engine: "scripted" });
+    expect(first.question?.text).toMatch(/budget/);
+    expect(first.trace.map((s) => s.tool)).toEqual(["ask_shopper"]);
+    const next = await shop({ message: "under $120, size M, ship to the US", session_id: first.run_id, engine: "scripted" });
+    expect(next.question).toBeUndefined();
+    expect(next.brief).toMatchObject({ item: "black tracksuit", budget_usd: 120, size: "M", ships_to: "US" });
+    expect(next.conversation.map((t) => t.role)).toEqual(["shopper", "agent", "shopper", "agent"]);
   });
 
   it("merchant agents decline when nothing fits", async () => {

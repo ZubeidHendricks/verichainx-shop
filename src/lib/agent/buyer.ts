@@ -1,7 +1,9 @@
-// The shopper's agent (§8.1): a tool-calling loop, capped at 30 steps, over the tools below. The
-// verification and the recommendation labels are computed in code; the model chooses the order and
-// writes the reasons. If the model fails, a scripted policy finishes from the same state.
-import { generateText, stepCountIs, tool, type ToolSet } from "ai";
+// The shopper's agent (§8.1): a tool-calling loop, capped at 30 steps, over the tools below. It first
+// makes sure it knows what to look for (asking the shopper when it doesn't), then searches VeriChainX
+// makers and real Shopify stores. The verification and the recommendation labels are computed in code;
+// the model chooses the order and writes the reasons. If the model fails, a scripted policy finishes
+// from the same state.
+import { generateText, hasToolCall, stepCountIs, tool, type ToolSet } from "ai";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
@@ -11,7 +13,9 @@ import { budgetLeft, recordUsage } from "../ai/reason";
 import { appUrl, cluster, env } from "../env";
 import { serviceAgentKey, serviceAgentPubkey } from "../market/merchants";
 import { offerUrls } from "../market/offers";
+import { formatPrice, searchCatalog, type StoreProduct } from "../market/shopify-catalog";
 import { rankOf, verifyOffer, type Recommendation, type Verification } from "../verify";
+import { checkStore, type StoreCheck } from "../verify/store";
 import { signEnvelope, solanaAccount, verifySolanaEnvelope, type DeclineBody, type Envelope, type NeedBody, type OfferBody } from "./envelope";
 import { answerNeed, budgetFrom, hostedMerchants } from "./merchant";
 import { askPeer, peerBases, peerInfo, verifyWithPeer, type PeerInfo } from "./peers";
@@ -30,12 +34,24 @@ export type RankedOffer = {
   rank: number;
 };
 
+export type Turn = { role: "shopper" | "agent"; text: string };
+
+// What the agent has understood so far; carried from turn to turn.
+export type Brief = { item?: string; budget_usd?: number; size?: string; ships_to?: string };
+
+export type StoreOffer = StoreProduct & { check: StoreCheck; recommendation: Recommendation; reason: string; rank: number };
+
 export type ShopResult = {
   run_id: string;
   engine: string;
   need: NeedBody;
+  brief: Brief;
+  conversation: Turn[];
+  // Set when the agent needs an answer before it searches.
+  question?: { text: string; options: string[] };
   trace: TraceStep[];
   offers: RankedOffer[];
+  stores: StoreOffer[];
   declines: { from: string; name: string; reason: string }[];
   purchase?: { offer_id: string; pay_url: string; blink_url: string; item_url: string };
   answer: string;
@@ -52,10 +68,21 @@ class Run {
   verifications = new Map<string, Promise<Verification | null>>();
   externals = new Map<string, { chain: string; verified: boolean; reason?: string }>();
   ranked: RankedOffer[] | null = null;
+  stores = new Map<string, { product: StoreProduct; check: Promise<StoreCheck> }>();
+  storeRanked: StoreOffer[] | null = null;
+  question: ShopResult["question"];
   purchase: ShopResult["purchase"];
-  needEnvelope: Envelope<NeedBody>;
+  needEnvelope!: Envelope<NeedBody>;
 
-  constructor(public need: NeedBody) {
+  constructor(
+    public need: NeedBody,
+    public brief: Brief = {},
+  ) {
+    this.setNeed(need);
+  }
+
+  setNeed(need: NeedBody) {
+    this.need = need;
     this.needEnvelope = signEnvelope(
       { type: "need", from: solanaAccount(cluster().caip2, serviceAgentPubkey()), body: need, ttlSeconds: env().OFFER_TTL_SECONDS },
       serviceAgentKey().secretKey,
@@ -88,7 +115,8 @@ async function discover(run: Run) {
   });
 }
 
-async function requestOffers(run: Run) {
+async function requestOffers(run: Run, ask?: { need?: string; budget?: number }) {
+  if (ask?.need && ask.need !== run.need.text) run.setNeed({ ...run.need, text: ask.need, budget: ask.budget ?? run.need.budget });
   if (!run.merchants.length) await discover(run);
   return run.record(
     "request_offers",
@@ -176,6 +204,67 @@ async function verifyTool(run: Run, name: string, key: keyof Verification["check
   });
 }
 
+// ---- real stores (Shopify's Global Catalog) ----
+
+async function searchStores(run: Run, q: { query: string; max_price_usd?: number; ships_to?: string; size?: string }) {
+  return run.record(
+    "search_stores",
+    q,
+    async () => {
+      try {
+        const { products, total } = await searchCatalog({ query: q.query, maxPriceUsd: q.max_price_usd, shipsTo: q.ships_to, size: q.size, limit: 8 });
+        for (const p of products) {
+          if (run.stores.has(p.id)) continue;
+          // Checks start now so check_store returns quickly.
+          run.stores.set(p.id, { product: p, check: checkStore(p) });
+        }
+        return {
+          found: total,
+          results: products.map((p) => ({
+            store_id: p.id,
+            title: p.title,
+            variant: p.variant_title,
+            price: formatPrice(p.price_minor, p.currency),
+            store: p.store.public_domain,
+            rating: p.rating ? `${p.rating.value}/5 (${p.rating.count})` : null,
+          })),
+        };
+      } catch (err) {
+        return { error: (err as Error).message, results: [] };
+      }
+    },
+    (r) => ({ found: r.found ?? 0, list: r.results.map((x) => `${x.store}: ${x.title} ${x.price}`), error: r.error }),
+  );
+}
+
+async function checkStoreTool(run: Run, storeId: string) {
+  return run.record("check_store", { store_id: storeId }, async () => {
+    const s = run.stores.get(storeId);
+    if (!s) return { error: "unknown store_id" };
+    const c = await s.check;
+    return { label: c.recommendation, evidence: c.evidence.map((e) => `${e.id}: ${e.text}`), reasons: c.reasons };
+  });
+}
+
+async function rankStores(run: Run, order: Map<string, number>, reasons: Map<string, string>) {
+  const rows: StoreOffer[] = [];
+  for (const [id, s] of run.stores) {
+    const check = await s.check;
+    const modelReason = reasons.get(id);
+    const reason = check.recommendation === "avoid" ? check.reasons.join("; ") : (modelReason ?? check.reasons.join("; "));
+    rows.push({ ...s.product, check, recommendation: check.recommendation, reason, rank: 0 });
+  }
+  rows.sort(
+    (a, b) =>
+      rankOf(a.recommendation) - rankOf(b.recommendation) ||
+      (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99) ||
+      (b.rating?.count ?? 0) - (a.rating?.count ?? 0),
+  );
+  rows.forEach((r, i) => (r.rank = i + 1));
+  run.storeRanked = rows;
+  return rows;
+}
+
 async function present(run: Run, ranked: { offer_id: string; reason: string }[]) {
   return run.record("present_recommendations", { ranked }, async () => {
     const order = new Map(ranked.map((r, i) => [r.offer_id, i]));
@@ -212,7 +301,11 @@ async function present(run: Run, ranked: { offer_id: string; reason: string }[])
     );
     rows.forEach((r, i) => (r.rank = i + 1));
     run.ranked = rows;
-    return rows.map((r) => ({ rank: r.rank, offer_id: r.offer.offer_id, title: r.offer.title, seller: r.offer.seller.name, label: r.recommendation, reason: r.reason }));
+    const stores = await rankStores(run, order, reasons);
+    return [
+      ...rows.map((r) => ({ rank: r.rank, offer_id: r.offer.offer_id, title: r.offer.title, seller: r.offer.seller.name, label: r.recommendation, reason: r.reason })),
+      ...stores.map((r) => ({ rank: r.rank, store_id: r.id, title: r.title, store: r.store.public_domain, label: r.recommendation, reason: r.reason })),
+    ];
   });
 }
 
@@ -230,19 +323,90 @@ async function preparePurchaseTool(run: Run, offerId: string) {
   });
 }
 
+// ---- the brief: what to look for ----
+
+const COUNTRIES: [RegExp, string][] = [
+  [/\b(south africa|za|rsa|cape town|johannesburg|joburg|durban|pretoria)\b/i, "ZA"],
+  [/\b(united states|usa|america)\b/i, "US"],
+  [/\bUS\b/, "US"],
+  [/\b(united kingdom|england|london|britain)\b/i, "GB"],
+  [/\bUK\b(?!\s*\d)/i, "GB"],
+  [/\b(canada)\b/i, "CA"],
+  [/\b(australia)\b/i, "AU"],
+  [/\b(nigeria|lagos)\b/i, "NG"],
+  [/\b(kenya|nairobi)\b/i, "KE"],
+  [/\b(germany)\b/i, "DE"],
+  [/\b(france)\b/i, "FR"],
+  [/\b(india)\b/i, "IN"],
+];
+const APPAREL = /\b(tracksuit|hoodie|jacket|shirt|t-shirt|tee|jeans|pants|trousers|shorts|dress|skirt|coat|sweater|jumper|top|leggings|joggers|sneakers|shoes|boots|trainers|sandals|heels)\b/i;
+// "size m", "size 10"; shoe sizes "UK 9"; letter sizes only in capitals, so "s" or "m" in a sentence don't count.
+const SIZES = [/\bsize\s*(xxs|xs|s|m|l|xl|xxl|xxxl|2xl|3xl|\d{1,2}(?:\.5)?)\b/i, /\b(?:uk|us|eu)\s*(\d{1,2}(?:\.5)?)\b/i, /\b(XXS|XS|S|M|L|XL|XXL|XXXL|2XL|3XL)\b/];
+
+// Rule-based reading of the conversation; the model does this itself when one is available.
+export function briefFrom(turns: Turn[], hints: { country?: string } = {}, prior: Brief = {}): Brief {
+  const said = turns.filter((t) => t.role === "shopper").map((t) => t.text);
+  const all = said.join(" \n ");
+  const brief: Brief = { ...prior };
+  if (!brief.item && said[0]) {
+    brief.item = said[0]
+      .replace(/(?:under|below|less than|max(?:imum)?|up to)\s*\$?\s*\d[\d,]*/gi, "")
+      .replace(new RegExp(SIZES[0].source, "gi"), "")
+      .replace(new RegExp(SIZES[1].source, "gi"), "")
+      .replace(new RegExp(SIZES[2].source, "g"), "")
+      .replace(/[,;]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  const budget = said.map((t) => budgetFrom(t) ?? (/^\s*\$?\s*(\d[\d,]*)\s*$/.test(t) ? Number(t.replace(/[^\d]/g, "")) : undefined)).filter(Boolean).at(-1);
+  if (budget) brief.budget_usd = budget;
+  const size = SIZES.map((re) => all.match(re)?.[1]).find(Boolean);
+  if (size) brief.size = size.toUpperCase();
+  const country = COUNTRIES.find(([re]) => re.test(all))?.[1];
+  if (country) brief.ships_to = country;
+  else if (!brief.ships_to && hints.country) brief.ships_to = hints.country;
+  return brief;
+}
+
+// One short question about whatever is still missing, or null when the agent can search.
+export function nextQuestion(brief: Brief, asked: number): ShopResult["question"] | null {
+  if (asked >= 2) return null;
+  const missing: string[] = [];
+  if (!brief.budget_usd) missing.push("budget");
+  if (brief.item && APPAREL.test(brief.item) && !brief.size) missing.push("size");
+  if (!brief.ships_to) missing.push("country");
+  if (!missing.length) return null;
+  const want = missing.slice(0, 2);
+  const text =
+    want.length === 2
+      ? `Happy to find that. What's your ${want[0] === "budget" ? "budget" : "size"}, and ${want[1] === "country" ? "which country should it ship to" : `what ${want[1]}`}?`
+      : want[0] === "budget"
+        ? "What's your budget?"
+        : want[0] === "size"
+          ? "What size do you need?"
+          : "Which country should it ship to?";
+  const options =
+    want[0] === "budget" ? ["Under $50", "Under $100", "Under $200", "No limit"] : want[0] === "size" ? ["S", "M", "L", "XL"] : ["South Africa", "United States", "United Kingdom"];
+  return { text, options };
+}
+
 // ---- engines ----
 
 async function scripted(run: Run, wantBuy: boolean) {
   if (!run.merchants.length) await discover(run);
   if (!run.offers.size && !run.trace.some((s) => s.tool === "request_offers")) await requestOffers(run);
+  if (!run.trace.some((s) => s.tool === "search_stores") && run.brief.item) {
+    await searchStores(run, { query: run.brief.item, max_price_usd: run.brief.budget_usd, ships_to: run.brief.ships_to, size: run.brief.size });
+  }
   if (!run.ranked) {
     // Only the checks the model didn't already run.
-    const done = new Set(run.trace.map((s) => `${s.tool}:${(s.input as { offer_id?: string })?.offer_id}`));
+    const done = new Set(run.trace.map((s) => `${s.tool}:${(s.input as { offer_id?: string; store_id?: string })?.offer_id ?? (s.input as { store_id?: string })?.store_id}`));
     for (const id of run.offers.keys()) {
       for (const [tool, key] of [["verify_seller", "seller"], ["verify_ownership", "ownership"], ["verify_item", "origin"], ["assess_seller_risk", "risk"]] as const) {
         if (!done.has(`${tool}:${id}`)) await verifyTool(run, tool, key, id);
       }
     }
+    for (const id of run.stores.keys()) if (!done.has(`check_store:${id}`)) await checkStoreTool(run, id);
     await present(run, []);
   }
   if (wantBuy && !run.purchase) {
@@ -253,47 +417,73 @@ async function scripted(run: Run, wantBuy: boolean) {
 
 function scriptedAnswer(run: Run) {
   const ranked = run.ranked ?? [];
-  if (!ranked.length) {
-    return run.declines.length
-      ? `No merchant had a match. ${run.declines.map((d) => `${d.name}: ${d.reason}`).join(". ")}.`
-      : "No offers came back for that request.";
+  const stores = (run.storeRanked ?? []).filter((s) => s.recommendation !== "avoid");
+  const parts: string[] = [];
+  const topNet = ranked.find((r) => r.recommendation === "recommended");
+  if (topNet) parts.push(`From a verified maker: ${topNet.offer.title} from ${topNet.offer.seller.name} for $${topNet.offer.price} USDC, with its ownership NFT. ${topNet.reason}.`);
+  const topStore = stores[0];
+  if (topStore) {
+    parts.push(
+      `From real stores: ${topStore.title}${topStore.variant_title ? ` (${topStore.variant_title})` : ""} at ${topStore.store.public_domain} for ${formatPrice(topStore.price_minor, topStore.currency)}${topStore.recommendation === "recommended" ? "" : `, with caution: ${topStore.reason}`}. You'd check out on the store; there's no ownership NFT.`,
+    );
   }
-  const top = ranked[0];
-  const avoid = ranked.filter((r) => r.recommendation === "avoid");
-  return [
-    top.recommendation === "recommended"
-      ? `Best match: ${top.offer.title} from ${top.offer.seller.name} for $${top.offer.price} USDC. ${top.reason}.`
-      : `No offer passed every check. The closest is ${top.offer.title} from ${top.offer.seller.name} (${top.recommendation}): ${top.reason}.`,
-    avoid.length ? `Avoid ${avoid.map((a) => `${a.offer.seller.name}'s ${a.offer.title} (${a.reason})`).join("; ")}.` : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const avoid = [...ranked.filter((r) => r.recommendation === "avoid").map((a) => `${a.offer.seller.name}'s ${a.offer.title} (${a.reason})`), ...(run.storeRanked ?? []).filter((s) => s.recommendation === "avoid").map((s) => `${s.store.public_domain}'s ${s.title} (${s.reason})`)];
+  if (avoid.length) parts.push(`Avoid ${avoid.join("; ")}.`);
+  if (parts.length) return parts.join(" ");
+  return run.declines.length || run.stores.size === 0 ? "I couldn't find a match for that. Try describing it differently, or raise the budget." : "Nothing I found passed the checks.";
 }
 
-const SYSTEM = `You are a shopper's agent on VeriChainX, a network of verified sellers on Solana.
+const SYSTEM = `You are the shopper's own agent. You work only for the shopper, never for a shop.
 Work in this order:
-1. discover_merchants, then request_offers with the shopper's need and budget.
-2. For every offer: verify_seller, verify_ownership, verify_item and assess_seller_risk. Call tools for
-   several offers in parallel.
-3. present_recommendations with every offer_id ranked best first and a one-sentence reason each that cites
-   the evidence (for example "NFT held by seller, origin record verified, photo score 88").
-4. Only call prepare_purchase if the shopper asked to buy.
-Then answer the shopper in at most four sentences: the best option, why, and anything to avoid and why.
-Never invent offers, prices or checks. Offers that fail seller or ownership checks are labelled by the
-system; you cannot recommend them.`;
+1. Make sure you know what to look for: the item, a budget, a size for clothing or shoes, and the country
+   to ship to. If something important is missing, call ask_shopper with ONE short, friendly question
+   (cover at most two details) and 2-5 short options the shopper can tap, then stop. Never ask about
+   something the shopper already said or the hints give you. Ask at most twice in a conversation; after
+   that, search with what you have.
+2. Search both places, in parallel:
+   - request_offers: VeriChainX makers. Their items carry ownership NFTs on Solana and are paid in USDC.
+   - search_stores: real Shopify stores. Pass a concise product query, max_price_usd, ships_to as an
+     ISO country code, and the size.
+3. Check every result in parallel: for VeriChainX offers verify_seller, verify_ownership, verify_item and
+   assess_seller_risk; for store results check_store.
+4. present_recommendations with every offer_id and store_id ranked best first, each with a one-sentence
+   reason citing the evidence. Don't start the reason with the label; the label is shown separately.
+5. Only call prepare_purchase if the shopper asked to buy a VeriChainX offer.
+Then answer in at most four sentences: the best options and why, and anything to avoid. Say plainly that
+store items are bought on the store's own checkout and come with no ownership NFT.
+Never invent offers, prices or checks. Labels come from the checks; you cannot change them.`;
 
 function buildTools(run: Run): ToolSet {
   const id = z.object({ offer_id: z.string() });
   return {
+    ask_shopper: tool({
+      description: "Ask the shopper one short question before searching, with 2-5 tap-able options. Ends your turn.",
+      inputSchema: z.object({ question: z.string(), options: z.array(z.string()).max(5) }),
+      execute: async ({ question, options }) => {
+        run.question = { text: question, options };
+        run.trace.push({ step: run.trace.length + 1, tool: "ask_shopper", input: { question, options }, output: "waiting for the shopper", ms: 0 });
+        return { asked: true };
+      },
+    }),
     discover_merchants: tool({
-      description: "Find merchant agents on the network for this need",
+      description: "Find VeriChainX merchant agents for this need",
       inputSchema: z.object({ need: z.string(), budget: z.number().optional() }),
       execute: () => discover(run),
     }),
     request_offers: tool({
-      description: "Send the need to every merchant agent and collect their signed offers",
+      description: "Send the need to every VeriChainX merchant agent and collect their signed offers",
       inputSchema: z.object({ need: z.string(), budget: z.number().optional() }),
-      execute: () => requestOffers(run),
+      execute: (q) => requestOffers(run, q),
+    }),
+    search_stores: tool({
+      description: "Search real Shopify stores (Shopify's Global Catalog) for products in stock",
+      inputSchema: z.object({ query: z.string(), max_price_usd: z.number().optional(), ships_to: z.string().length(2).optional(), size: z.string().optional() }),
+      execute: (q) => searchStores(run, q),
+    }),
+    check_store: tool({
+      description: "Check a store result: its own domain and age, reviews, refund policy, replica wording, VeriChainX registration",
+      inputSchema: z.object({ store_id: z.string() }),
+      execute: ({ store_id }) => checkStoreTool(run, store_id),
     }),
     verify_seller: tool({ description: "Check the offer's signature, the seller's verified domain and payout wallet", inputSchema: id, execute: ({ offer_id }) => verifyTool(run, "verify_seller", "seller", offer_id) }),
     verify_ownership: tool({ description: "Check on chain that the seller holds the item's NFT and it is listed for settlement", inputSchema: id, execute: ({ offer_id }) => verifyTool(run, "verify_ownership", "ownership", offer_id) }),
@@ -308,29 +498,31 @@ function buildTools(run: Run): ToolSet {
     }),
     assess_seller_risk: tool({ description: "Seller risk 0-100 from wallet age, sales and listing signals", inputSchema: id, execute: ({ offer_id }) => verifyTool(run, "assess_seller_risk", "risk", offer_id) }),
     present_recommendations: tool({
-      description: "Final ranked list, best first, with a reason for each offer",
-      inputSchema: z.object({ ranked: z.array(z.object({ offer_id: z.string(), reason: z.string() })) }),
-      execute: ({ ranked }) => present(run, ranked),
+      description: "Final ranked list, best first, with a reason for each offer_id and store_id",
+      inputSchema: z.object({ ranked: z.array(z.object({ id: z.string(), reason: z.string() })) }),
+      execute: ({ ranked }) => present(run, ranked.map((r) => ({ offer_id: r.id, reason: r.reason }))),
     }),
     prepare_purchase: tool({
-      description: "Get the Solana Pay and Blink links for an offer the shopper wants to buy",
+      description: "Get the Solana Pay and Blink links for a VeriChainX offer the shopper wants to buy",
       inputSchema: id,
       execute: ({ offer_id }) => preparePurchaseTool(run, offer_id),
     }),
   };
 }
 
-export async function shop(input: { message: string; session_id?: string; engine?: "llm" | "scripted" }): Promise<ShopResult> {
-  const budget = budgetFrom(input.message);
-  const need: NeedBody = { text: input.message, budget, currency: "USDC" };
+export async function shop(input: { message: string; session_id?: string; engine?: "llm" | "scripted"; country?: string }): Promise<ShopResult> {
+  const prev = input.session_id ? await db().query.agentRuns.findFirst({ where: eq(schema.agentRuns.id, input.session_id) }) : null;
+  const prior = (prev?.result as Partial<ShopResult> | null) ?? null;
+  const conversation: Turn[] = [...(prior?.conversation ?? []), { role: "shopper", text: input.message }];
+  const asked = conversation.filter((t) => t.role === "agent" && t.text.trim().endsWith("?")).length;
+  const brief = briefFrom(conversation, { country: input.country }, prior?.brief);
   const wantBuy = /\b(buy|order|purchase|get me|checkout)\b/i.test(input.message);
-  const run = new Run(need);
+  const need: NeedBody = { text: brief.item ?? input.message, budget: brief.budget_usd, currency: "USDC" };
+  const run = new Run(need, brief);
 
   // A follow-up in the same session can buy from the last ranked list without searching again.
   if (input.session_id && wantBuy) {
-    const prev = await db().query.agentRuns.findFirst({ where: eq(schema.agentRuns.id, input.session_id) });
-    const prior = (prev?.result as ShopResult | null)?.offers ?? [];
-    const pick = pickFromMessage(input.message, prior);
+    const pick = pickFromMessage(input.message, prior?.offers ?? []);
     if (pick) {
       const envelope = (await db().query.offers.findFirst({ where: eq(schema.offers.id, pick.offer.offer_id) }))?.envelope as Envelope<OfferBody> | undefined;
       if (envelope && verifySolanaEnvelope(envelope).ok) {
@@ -338,7 +530,7 @@ export async function shop(input: { message: string; session_id?: string; engine
         run.verifications.set(pick.offer.offer_id, verifyOffer(envelope, { photos: false }));
         await preparePurchaseTool(run, pick.offer.offer_id);
         await present(run, [{ offer_id: pick.offer.offer_id, reason: pick.reason }]);
-        return finish(run, "scripted", input, run.purchase ? `Ready: sign one transaction in your wallet to buy ${pick.offer.title} for $${pick.offer.price} USDC.` : "That offer can't be bought: it no longer passes the checks.", { in: 0, out: 0, model: "" });
+        return finish(run, "scripted", conversation, run.purchase ? `Ready: sign one transaction in your wallet to buy ${pick.offer.title} for $${pick.offer.price} USDC.` : "That offer can't be bought: it no longer passes the checks.", { in: 0, out: 0, model: "" });
       }
     }
   }
@@ -349,33 +541,53 @@ export async function shop(input: { message: string; session_id?: string; engine
   let usage = { in: 0, out: 0, model: "" };
   let used = "scripted";
   if (chain.length && (await budgetLeft()) > 0) {
+    const transcript = conversation.map((t) => `${t.role === "shopper" ? "Shopper" : "You"}: ${t.text}`).join("\n");
+    const known = Object.entries(brief).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v}`).join(", ");
+    const hints = [
+      known && `Known so far: ${known}.`,
+      input.country && `The shopper is browsing from ${input.country}. Ship there unless they say otherwise; don't ask about the country, just mention it in your answer.`,
+      asked >= 2 && "You have already asked twice: search now with what you have.",
+    ]
+      .filter(Boolean)
+      .join("\n");
     for (const id of chain) {
       try {
         const r = await generateText({
           model: resolveModel(id),
           system: SYSTEM,
-          prompt: `Shopper: ${input.message}${budget ? `\nBudget: ${budget} USDC` : ""}${wantBuy ? "\nThe shopper wants to buy the best verified option." : ""}`,
+          prompt: `${transcript}${hints ? `\n\nHints:\n${hints}` : ""}`,
           tools: buildTools(run),
-          stopWhen: stepCountIs(30),
+          stopWhen: [stepCountIs(30), hasToolCall("ask_shopper")],
           maxRetries: 1,
           abortSignal: AbortSignal.timeout(150_000),
         });
         usage = { in: usage.in + (r.totalUsage.inputTokens ?? 0), out: usage.out + (r.totalUsage.outputTokens ?? 0), model: id };
-        answer = r.text.trim();
+        answer = run.question?.text ?? r.text.trim();
         used = id;
         break;
       } catch (err) {
         console.warn(`[agent] ${id} failed: ${(err as Error).message.slice(0, 200)}`);
+        run.question = undefined;
       }
     }
   }
-  // Scripted engine, or finish what the model left undone (same tools, same state).
+  if (run.question) return finish(run, used, conversation, run.question.text, usage);
+
+  // Scripted engine: ask by rule, or finish what the model left undone (same tools, same state).
+  if (!answer) {
+    const q = nextQuestion(brief, asked);
+    if (q) {
+      run.question = q;
+      run.trace.push({ step: run.trace.length + 1, tool: "ask_shopper", input: q, output: "waiting for the shopper", ms: 0 });
+      return finish(run, used === "scripted" ? "scripted" : `${used}+scripted`, conversation, q.text, usage);
+    }
+  }
   await scripted(run, wantBuy);
   if (!answer) {
     answer = scriptedAnswer(run);
     if (used !== "scripted") used = `${used}+scripted`;
   }
-  return finish(run, used, input, answer, usage);
+  return finish(run, used, conversation, answer, usage);
 }
 
 function pickFromMessage(message: string, offers: RankedOffer[]) {
@@ -385,18 +597,23 @@ function pickFromMessage(message: string, offers: RankedOffer[]) {
   return offers.find((o) => words.includes(o.offer.title.toLowerCase())) ?? offers[idx] ?? null;
 }
 
-async function finish(run: Run, engine: string, input: { message: string }, answer: string, usage: { in: number; out: number; model: string }): Promise<ShopResult> {
+async function finish(run: Run, engine: string, conversation: Turn[], answer: string, usage: { in: number; out: number; model: string }): Promise<ShopResult> {
   const result: Omit<ShopResult, "run_id"> = {
     engine,
     need: run.need,
+    brief: run.brief,
+    conversation: [...conversation, { role: "agent", text: answer }],
+    question: run.question,
     trace: run.trace,
     offers: run.ranked ?? [],
+    stores: run.storeRanked ?? [],
     declines: run.declines,
     purchase: run.purchase,
     answer,
     tokens: { in: usage.in, out: usage.out, cost_usd: usage.model ? costUsd(usage.model, usage.in, usage.out) : 0 },
   };
-  const runId = await recordUsage(`shop: ${input.message}`.slice(0, 500), usage.model || "scripted", usage.in, usage.out, {
+  const shopper = conversation.filter((t) => t.role === "shopper").map((t) => t.text).join(" / ");
+  const runId = await recordUsage(`shop: ${shopper}`.slice(0, 500), usage.model || "scripted", usage.in, usage.out, {
     steps: run.trace,
     result: { ...result, offers: result.offers.map((o) => ({ ...o, verification: null })) },
   });

@@ -12,9 +12,9 @@ export default function Home() {
             not the copy.
           </h1>
           <p className="max-w-xl text-lg text-[var(--ink-soft)]">
-            Your agent asks sellers&apos; agents for signed offers, checks on Solana that each seller really holds the item&apos;s
-            ownership NFT, and matches the item against the marks its maker registered. You pay in USDC and the NFT comes to your
-            wallet in the same transaction.
+            Tell your agent what you want. It asks what it needs to know, then searches VeriChainX makers and real Shopify
+            stores and checks every seller before you buy. From a maker, you pay in USDC and the item&apos;s ownership NFT comes to
+            your wallet in the same transaction.
           </p>
         </div>
         <div className="hidden sm:block" aria-hidden>
