@@ -619,6 +619,31 @@ export async function shop(input: { message: string; session_id?: string; engine
   return finish(run, used, conversation, answer, usage);
 }
 
+// For other developers' agents (the MCP server): one search with no conversation. Searches VeriChainX
+// makers and Shopify stores, runs every check, and returns the ranked results with labels and scorecards.
+export async function findVerified(brief: Brief & { item: string }) {
+  const run = new Run({ text: brief.item, budget: brief.budget_usd, currency: "USDC" }, brief);
+  await scripted(run, false);
+  return { offers: run.ranked ?? [], stores: run.storeRanked ?? [], declines: run.declines, steps: run.trace.length };
+}
+
+// Payment links for a VeriChainX offer that still passes the checks. The shopper signs the transaction
+// in their own wallet; nothing here can move funds.
+export async function purchaseLinks(offerId: string) {
+  const envelope = (await db().query.offers.findFirst({ where: eq(schema.offers.id, offerId) }))?.envelope as Envelope<OfferBody> | undefined;
+  if (!envelope || !verifySolanaEnvelope(envelope).ok) return { error: "Unknown or invalid offer_id" };
+  const v = await verifyOffer(envelope, { photos: false });
+  if (v.recommendation === "avoid" || v.recommendation === "excluded") return { error: `Refused: this offer is ${v.recommendation} (${v.reasons.join("; ")})` };
+  return {
+    offer_id: offerId,
+    title: envelope.body.title,
+    price_usdc: envelope.body.price,
+    label: v.recommendation,
+    ...offerUrls(offerId, envelope.body.asset),
+    note: "The shopper signs one transaction in their own wallet: USDC to the seller, the fee to the treasury and the NFT to the shopper.",
+  };
+}
+
 function pickFromMessage(message: string, offers: RankedOffer[]) {
   const n = message.match(/\b(first|second|third|1st|2nd|3rd|#?\d)\b/i)?.[1]?.toLowerCase();
   const idx = n ? ({ first: 0, "1st": 0, second: 1, "2nd": 1, third: 2, "3rd": 2 } as Record<string, number>)[n] ?? Number(n.replace("#", "")) - 1 : 0;

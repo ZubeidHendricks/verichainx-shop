@@ -124,6 +124,28 @@ The devnet flows:
 | `/api/merchants/*`, `/api/items/*`, `/api/resale/*` | Merchant session, profile, domain, registration, listing, resale |
 | `/shopify/install`, `/auth/callback`, `/shopify/webhooks/orders-paid`, `/api/shopify/*` | Shopify partner app |
 
+## MCP server (for other developers' agents)
+
+VeriChainX's checks are available to any agent as an MCP server at `/api/mcp` (Streamable HTTP, free
+and keyless for now, 30 calls a minute per IP).
+
+```json
+{ "mcpServers": { "verichainx": { "url": "https://<your deployment>/api/mcp" } } }
+```
+
+For clients that only speak stdio: `npx -y mcp-remote https://<your deployment>/api/mcp`.
+
+| Tool | What it does |
+|---|---|
+| `find_products` | Searches VeriChainX makers and real Shopify stores; every result checked, labelled and scored |
+| `check_product_page` | Checks any Shopify product link: domain age, refund policy, reviews, replica wording, dropship signs |
+| `verify_item` | Looks up a VeriChainX item by its NFT address: owner, maker, origin record |
+| `verify_offer_signature` | Checks a signed offer envelope and whether its signer is a registered merchant |
+| `prepare_purchase` | Payment link and Blink for a maker offer that still passes; refuses offers labelled avoid |
+
+Nothing in the server can move funds: maker purchases are signed by the shopper in their own wallet,
+and store items are bought on the store's own checkout.
+
 ## Layout
 
 ```
