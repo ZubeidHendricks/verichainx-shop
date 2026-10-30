@@ -24,4 +24,4 @@ done
 neon_url="$(value DATABASE_URL_UNPOOLED "$neon_env")"
 DATABASE_URL="$neon_url" npx drizzle-kit migrate
 DATABASE_URL="$neon_url" BLOB_READ_WRITE_TOKEN="$(value BLOB_READ_WRITE_TOKEN "$neon_env")" \
-  APP_URL="https://verichainx-sol.vercel.app" npx tsx scripts/seed.mts
+  APP_URL="https://verichainx-shop.vercel.app" npx tsx scripts/seed.mts
