@@ -1,13 +1,21 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { ShopResult } from "@/lib/agent/buyer";
 import { api } from "@/lib/client/wallet-tx";
-import { OfferCard } from "./OfferCard";
-import { StoreCard } from "./StoreCard";
+import { ItemDrawer } from "./ItemDrawer";
+import { byTrust, fromMaker, fromStore, priceOf, type Item } from "./items";
+import { ProductTile } from "./ProductTile";
 
-const EXAMPLES = ["A black tracksuit", "Everyday bag under $400", "Running shoes", "Handmade necklace"];
+const EXAMPLES = ["A black tracksuit", "Leather tote under $400", "Posture corrector", "Handmade necklace", "Running shoes, size 10"];
+
+const CHECKS = [
+  { title: "Seller identity", text: "Signed offers from verified domains and wallets" },
+  { title: "Who holds the NFT", text: "The seller's wallet must hold the item's ownership NFT" },
+  { title: "Store history", text: "Domain age, refund policy and real reviews" },
+  { title: "Dropship and copies", text: "Supplier signs, replica wording and brand copies" },
+];
 
 const WORKING = [
   "Reading what you asked for",
@@ -17,7 +25,6 @@ const WORKING = [
   "Checking each store's domain, reviews and refund policy",
   "Looking for dropship signs",
   "Scoring authenticity, quality, value and delivery",
-  "Comparing photos with origin marks",
   "Ranking",
 ];
 
@@ -43,11 +50,17 @@ export function ShopAgent() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
-  const endRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState<Item | null>(null);
+  // What to bring into view: the progress while working, then the top of the agent's reply.
+  const focusRef = useRef<HTMLElement | null>(null);
+  const focusOn = (el: HTMLElement | null) => {
+    if (el) focusRef.current = el;
+  };
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const last = [...thread].reverse().find((e): e is Extract<Entry, { role: "agent" }> => e.role === "agent")?.result;
   const asking = Boolean(last?.question) && !busy;
+  const started = thread.length > 0 || busy;
 
   useEffect(() => {
     if (!busy) return;
@@ -56,7 +69,7 @@ export function ShopAgent() {
   }, [busy]);
 
   useEffect(() => {
-    if (thread.length) endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (thread.length) focusRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [thread.length, busy]);
 
   async function send(text: string) {
@@ -85,149 +98,231 @@ export function ShopAgent() {
     inputRef.current?.focus();
   }
 
-  return (
-    <div className="grid gap-6">
-      {thread.length > 0 && (
-        <ol className="grid gap-5" aria-label="Conversation with your agent" aria-live="polite">
-          {thread.map((e, i) =>
-            e.role === "shopper" ? (
-              <li key={i} className="reveal flex justify-end">
-                <p className="max-w-[36rem] rounded-[var(--radius)] rounded-br-sm bg-[var(--ink)] px-4 py-2.5 text-[var(--vellum)]">{e.text}</p>
-              </li>
-            ) : (
-              <li key={i} className="grid gap-4">
-                <AgentTurn r={e.result} onPick={send} live={e.result === last && asking} />
-              </li>
-            ),
-          )}
-        </ol>
-      )}
-
-      {busy && (
-        <ol className="grid gap-1.5" aria-live="polite">
-          {WORKING.slice(0, tick + 1).map((w, i) => (
-            <li key={w} className="reveal flex items-center gap-3 text-[var(--ink-soft)]">
-              <span className="mono w-6 text-right">{i + 1}</span>
-              <span className={i === tick ? "text-[var(--ink)]" : undefined}>
-                {w}
-                {i === tick ? "…" : ""}
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
-
-      {error && (
-        <p role="alert" className="sheet p-4 text-[var(--fail)]">
-          {error}
-        </p>
-      )}
-
-      <form
-        className="sheet flex flex-col gap-3 p-3 sm:flex-row sm:items-center"
-        onSubmit={(e) => {
-          e.preventDefault();
-          send(message);
+  const composer = (
+    <form
+      className="composer raised flex items-end gap-2 p-2.5 pl-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send(message);
+      }}
+    >
+      <label htmlFor="need" className="sr-only">
+        {asking ? "Answer your agent" : "What are you looking for?"}
+      </label>
+      <textarea
+        id="need"
+        ref={inputRef}
+        rows={started ? 1 : 2}
+        className="min-h-11 flex-1 resize-none bg-transparent py-2.5 text-lg outline-none placeholder:text-[var(--muted)]"
+        placeholder={asking ? "Type your answer, or tap one above" : started ? "Ask for something else" : "What are you looking for?"}
+        value={message}
+        onChange={(e) => setMessage(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send(message);
+          }
         }}
-      >
-        <label htmlFor="need" className="sr-only">
-          {asking ? "Answer your agent" : "What are you looking for?"}
-        </label>
-        <input
-          id="need"
-          ref={inputRef}
-          className="field !border-0 !bg-transparent text-lg"
-          placeholder={asking ? "Type your answer, or tap one above" : thread.length ? "Ask for something else, or say which one to buy" : "What are you looking for?"}
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          maxLength={500}
-          autoComplete="off"
-        />
-        <button className="btn btn-primary shrink-0" disabled={busy || message.trim().length < 2}>
-          {busy ? "Your agent is working…" : asking ? "Answer" : "Ask my agent"}
-        </button>
-      </form>
+        maxLength={500}
+        autoComplete="off"
+      />
+      <button className="btn btn-primary !h-11 !w-11 shrink-0 !p-0" disabled={busy || message.trim().length < 2} aria-label={asking ? "Answer" : "Ask my agent"}>
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
+          <path d="M9 14V4M4.5 8.5L9 4l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    </form>
+  );
 
-      {!thread.length && !busy && (
-        <div className="flex flex-wrap gap-2" aria-label="Examples">
+  if (!started) {
+    return (
+      <div className="mx-auto grid max-w-3xl gap-8 px-4 pb-16 pt-12 sm:pt-20">
+        <div className="grid gap-4 text-center">
+          <h1 className="display text-[clamp(2.5rem,6.4vw,4.25rem)]">
+            Shop anything.
+            <br />
+            <span className="text-[var(--brass)]">Every seller checked.</span>
+          </h1>
+          <p className="mx-auto max-w-xl text-lg text-[var(--ink-soft)]">
+            Your agent asks what you need, searches VeriChainX makers and real Shopify stores, and scores every result before you buy.
+          </p>
+        </div>
+        {composer}
+        <div className="flex flex-wrap justify-center gap-2" aria-label="Examples">
           {EXAMPLES.map((ex) => (
             <button key={ex} className="chip" onClick={() => send(ex)}>
               {ex}
             </button>
           ))}
         </div>
+        <ul className="mt-6 grid gap-3 sm:grid-cols-4" aria-label="What gets checked">
+          {CHECKS.map((c) => (
+            <li key={c.title} className="grid content-start gap-1 border-t border-[var(--rule)] pt-3">
+              <p className="font-semibold">{c.title}</p>
+              <p className="text-sm text-[var(--ink-soft)]">{c.text}</p>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto grid max-w-6xl gap-8 px-4 pb-40 pt-8">
+      <ol className="grid gap-8" aria-label="Conversation with your agent" aria-live="polite">
+        {thread.map((e, i) =>
+          e.role === "shopper" ? (
+            <li key={i} className="reveal flex justify-end">
+              <p className="max-w-[36rem] rounded-[20px] rounded-br-md bg-[var(--ink)] px-4 py-2.5 text-[var(--sheet)]">{e.text}</p>
+            </li>
+          ) : (
+            <li key={i} className="grid scroll-mt-24 gap-6" ref={i === thread.length - 1 && !busy ? focusOn : undefined}>
+              <AgentTurn r={e.result} onPick={send} onOpen={setOpen} live={e.result === last && asking} />
+            </li>
+          ),
+        )}
+      </ol>
+
+      {busy && (
+        <div className="reveal flex scroll-mt-24 items-start gap-3" aria-live="polite" ref={focusOn}>
+          <AgentMark spinning />
+          <ol className="grid gap-1 pt-1.5 text-sm">
+            {WORKING.slice(Math.max(0, tick - 2), tick + 1).map((w, i, a) => (
+              <li key={w} className={i === a.length - 1 ? "text-[var(--ink)]" : "text-[var(--muted)]"}>
+                {w}
+                {i === a.length - 1 ? "…" : ""}
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
-      {thread.length > 0 && !busy && (
-        <button className="link justify-self-start text-sm" onClick={reset}>
-          Start a new search
-        </button>
+      {busy && (
+        <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4" aria-hidden>
+          {Array.from({ length: 8 }, (_, i) => (
+            <div key={i} className="grid gap-2">
+              <div className="skeleton aspect-[4/5] rounded-[var(--radius)]" />
+              <div className="skeleton h-3 w-1/3 rounded" />
+              <div className="skeleton h-4 w-4/5 rounded" />
+            </div>
+          ))}
+        </div>
       )}
-      <div ref={endRef} />
+
+      {error && (
+        <p role="alert" className="raised p-4 text-[var(--fail)]">
+          {error}
+        </p>
+      )}
+
+      <div className="fixed inset-x-0 bottom-0 z-20 bg-gradient-to-t from-[var(--vellum)] from-60% to-transparent pb-4 pt-8">
+        <div className="mx-auto grid max-w-3xl gap-2 px-4">
+          {composer}
+          {!busy && (
+            <button className="link justify-self-center text-sm text-[var(--ink-soft)]" onClick={reset}>
+              Start a new search
+            </button>
+          )}
+        </div>
+      </div>
+
+      <ItemDrawer item={open} onClose={() => setOpen(null)} />
     </div>
   );
 }
 
-function AgentTurn({ r, onPick, live }: { r: ShopResult; onPick: (text: string) => void; live: boolean }) {
-  const hasResults = r.offers.length > 0 || r.stores.length > 0;
+function AgentMark({ spinning = false }: { spinning?: boolean }) {
+  return (
+    <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden className={`shrink-0 ${spinning ? "animate-spin [animation-duration:3s] motion-reduce:animate-none" : ""}`}>
+      <circle cx="17" cy="17" r="15.5" fill="none" stroke="var(--brass)" strokeWidth="1.5" strokeDasharray="2.5 2.5" />
+      <circle cx="17" cy="17" r="11" fill="var(--ink)" />
+      {!spinning && <path d="M12.5 17.3l3 3 6-6.4" fill="none" stroke="var(--sheet)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />}
+    </svg>
+  );
+}
+
+type View = "all" | "maker" | "store";
+
+function AgentTurn({ r, onPick, onOpen, live }: { r: ShopResult; onPick: (text: string) => void; onOpen: (i: Item) => void; live: boolean }) {
+  const [view, setView] = useState<View>("all");
+  const [sort, setSort] = useState<"trust" | "price">("trust");
+  const items = useMemo(() => [...r.offers.map(fromMaker), ...r.stores.map(fromStore)], [r]);
+  const shown = useMemo(
+    () => items.filter((i) => view === "all" || i.kind === view).sort(sort === "trust" ? byTrust : (a, b) => priceOf(a) - priceOf(b)),
+    [items, view, sort],
+  );
+  const counts = { all: items.length, maker: r.offers.length, store: r.stores.length };
+
   return (
     <>
-      <div className="reveal grid max-w-3xl gap-2">
-        <p className="eyebrow">Your agent</p>
-        <p className="whitespace-pre-line text-xl leading-relaxed">{r.answer}</p>
-        {r.question && live && (
-          <div className="mt-1 flex flex-wrap gap-2" aria-label="Quick answers">
-            {r.question.options.map((o) => (
-              <button key={o} className="chip" onClick={() => onPick(o)}>
-                {o}
-              </button>
-            ))}
-          </div>
-        )}
-        {hasResults && (
-          <p className="mono text-[var(--muted)]">
-            {r.engine === "scripted" ? "built-in rules (no model)" : `model: ${r.engine}`} · {r.offers.length} maker offers · {r.stores.length} store results · {r.trace.length} steps
-          </p>
-        )}
+      <div className="reveal flex max-w-3xl items-start gap-3">
+        <AgentMark />
+        <div className="grid gap-3 pt-1">
+          <p className="whitespace-pre-line text-lg leading-relaxed">{r.answer}</p>
+          {r.question && live && (
+            <div className="flex flex-wrap gap-2" aria-label="Quick answers">
+              {r.question.options.map((o) => (
+                <button key={o} className="chip" onClick={() => onPick(o)}>
+                  {o}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
-      {r.offers.length > 0 && (
-        <section className="grid gap-3" aria-label="From VeriChainX makers">
-          <div>
-            <h2 className="display text-2xl">From VeriChainX makers</h2>
-            <p className="text-sm text-[var(--ink-soft)]">Ownership NFT checked on Solana. Pay in USDC; the NFT comes to you in the same transaction.</p>
+      {items.length > 0 && (
+        <section className="grid gap-4" aria-label="Results">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Show">
+              {(
+                [
+                  ["all", "All"],
+                  ["maker", "VeriChainX makers"],
+                  ["store", "Shopify stores"],
+                ] as const
+              ).map(([k, name]) => (
+                <button key={k} className="chip" aria-pressed={view === k} onClick={() => setView(k)} disabled={!counts[k]}>
+                  {name} <span className="mono ml-1.5 opacity-70">{counts[k]}</span>
+                </button>
+              ))}
+            </div>
+            <label className="flex items-center gap-2 text-sm text-[var(--ink-soft)]">
+              Sort
+              <select className="field !min-h-9 !w-auto !py-1 text-sm" value={sort} onChange={(e) => setSort(e.target.value as "trust" | "price")}>
+                <option value="trust">Best checked</option>
+                <option value="price">Lowest price</option>
+              </select>
+            </label>
           </div>
-          {r.offers.map((o, i) => (
-            <OfferCard key={o.offer.offer_id} o={o} index={i} />
-          ))}
+          <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4">
+            {shown.map((it, i) => (
+              <ProductTile key={it.key} item={it} index={i} onOpen={onOpen} />
+            ))}
+          </div>
+          <p className="text-sm text-[var(--ink-soft)]">
+            Tap a result for its scorecard and every check. VeriChainX items are paid in USDC with the ownership NFT in the same transaction; store items check out on the store, with no NFT.
+          </p>
+          <TurnFooter r={r} />
         </section>
       )}
+    </>
+  );
+}
 
-      {r.stores.length > 0 && (
-        <section className="grid gap-3" aria-label="From real stores">
-          <div>
-            <h2 className="display text-2xl">From real stores</h2>
-            <p className="text-sm text-[var(--ink-soft)]">
-              Found in Shopify&apos;s catalog{r.brief.ships_to ? `, shipping to ${r.brief.ships_to}` : ""}. Checked on domain, reviews, refund policy and dropship signs, and scored. You buy on the store&apos;s own checkout; there&apos;s no ownership NFT.
-            </p>
-          </div>
-          {r.stores.map((s, i) => (
-            <StoreCard key={s.id} s={s} index={i} />
-          ))}
-        </section>
-      )}
-
-      {r.declines.length > 0 && hasResults && (
-        <p className="text-sm text-[var(--ink-soft)]">Declined: {r.declines.map((d) => `${d.name} (${d.reason})`).join("; ")}</p>
-      )}
-
-      {r.trace.length > 0 && hasResults && (
-        <details className="sheet p-4">
-          <summary className="cursor-pointer font-semibold">What the agent did ({r.trace.length} steps)</summary>
-          <ol className="mt-3 grid gap-1 text-sm">
+function TurnFooter({ r }: { r: ShopResult }) {
+  return (
+    <div className="grid gap-2 text-sm text-[var(--ink-soft)]">
+      {r.declines.length > 0 && <p>Declined: {r.declines.map((d) => `${d.name} (${d.reason})`).join("; ")}</p>}
+      {r.trace.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">
+            What the agent did: {r.trace.length} steps · {r.engine === "scripted" ? "built-in rules" : r.engine}
+          </summary>
+          <ol className="raised mt-2 grid gap-1 p-4">
             {r.trace.map((s) => (
               <li key={s.step} className="grid grid-cols-[2rem_1fr_auto] gap-2">
                 <span className="mono text-right text-[var(--muted)]">{s.step}</span>
-                <span>
+                <span className="text-[var(--ink)]">
                   {TOOL_NAMES[s.tool] ?? s.tool}
                   <span className="mono text-[var(--muted)]"> {s.tool}</span>
                 </span>
@@ -237,6 +332,6 @@ function AgentTurn({ r, onPick, live }: { r: ShopResult; onPick: (text: string) 
           </ol>
         </details>
       )}
-    </>
+    </div>
   );
 }

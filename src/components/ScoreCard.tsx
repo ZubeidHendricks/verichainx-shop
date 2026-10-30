@@ -5,9 +5,9 @@ const tone = (n: number) => (n >= 70 ? "var(--pass)" : n >= 50 ? "var(--warn)" :
 // Five bars, one per part of the scorecard, with the notes behind each number one click away.
 export function ScoreCard({ card }: { card: Scorecard }) {
   return (
-    <div className="mt-3 grid max-w-md gap-1.5" aria-label={`Score ${card.overall} out of 100, ${card.grade}`}>
+    <div className="grid gap-1.5" aria-label={`Score ${card.overall} out of 100, ${card.grade}`}>
       <p className="flex items-baseline gap-2">
-        <span className="display text-2xl" style={{ color: tone(card.overall) }}>
+        <span className="numeral text-3xl" style={{ color: tone(card.overall) }}>
           {card.overall}
         </span>
         <span className="text-sm font-semibold">{card.grade}</span>

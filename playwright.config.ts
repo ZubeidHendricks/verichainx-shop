@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 // One real devnet purchase through the UI. The server runs a production build against the vcx_test
 // database on its own port, so it can sit beside `next dev`.
-const PORT = 3100;
+const PORT = Number(process.env.E2E_PORT) || 3100;
 const DATABASE_URL = "postgres://postgres@localhost:54329/vcx_test";
 
 export default defineConfig({
