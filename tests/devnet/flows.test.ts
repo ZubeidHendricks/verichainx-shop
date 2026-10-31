@@ -28,6 +28,7 @@ import { POST as payPost } from "@/app/api/pay/[offerId]/route";
 import { GET as actionGet, POST as actionPost } from "@/app/api/actions/offer/[offerId]/route";
 import { POST as claimPost } from "@/app/api/actions/claim/[claimId]/route";
 import { POST as webhookPost } from "@/app/shopify/webhooks/orders-paid/route";
+import { POST as mcpPost } from "@/app/api/mcp/route";
 
 const run = Date.now().toString(36);
 const photo = (hue: string, label: string) =>
@@ -202,6 +203,48 @@ describe("5 · buy from a Blink", () => {
     expect(body.type).toBe("transaction");
     await signAndSend(body.transaction, buyer2);
     expect((await getAssetInfo(backpack.asset!, { fresh: true }))?.owner).toBe(buyer2.publicKey.toBase58());
+  });
+});
+
+async function mcpCall(name: string, args: Record<string, unknown>) {
+  const res = await mcpPost(
+    post("http://x/api/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, { accept: "application/json, text/event-stream" }),
+  );
+  const text = await res.text();
+  const result = JSON.parse(text.slice(text.indexOf("data: ") + 6).split("\n")[0]).result;
+  const out = result.content[0].text as string;
+  return result.isError ? { error: out } : JSON.parse(out);
+}
+
+describe("agent wallet · a bot pays in USDC for its owner (MCP)", () => {
+  it("enforces the cap, pays from the bot's wallet, moves the NFT to the owner and tracks the order", async () => {
+    const bot = Keypair.generate();
+    const owner = Keypair.generate();
+    await mintTestUsdc(bot.publicKey, fromUsdc(50));
+    const item = await registerItem({ merchant: makerC, title: "Bead card holder", description: "Bead card holder, handmade", category: "bags", priceUsdc: fromUsdc(15), photos: [await photo("#2a7d5b", "holder")], list: true });
+    const { offer } = await createOffer({ item, merchant: makerC });
+    const args = { offer_id: offer.id, payer_wallet: bot.publicKey.toBase58(), recipient_wallet: owner.publicKey.toBase58() };
+
+    expect((await mcpCall("buy_with_agent_wallet", { ...args, max_price_usdc: 10 })).error).toMatch(/over the \$10\.00 USDC limit/);
+
+    const buy = await mcpCall("buy_with_agent_wallet", { ...args, max_price_usdc: 20 });
+    expect(buy).toMatchObject({ recipient_wallet: owner.publicKey.toBase58(), price_usdc: "15.00" });
+    expect((await mcpCall("send_transaction", { transaction: buy.transaction })).error).toMatch(/Missing or invalid signature/);
+
+    const tx = VersionedTransaction.deserialize(Buffer.from(buy.transaction, "base64"));
+    tx.sign([bot]);
+    const sent = await mcpCall("send_transaction", { transaction: Buffer.from(tx.serialize()).toString("base64") });
+    const bh = await connection().getLatestBlockhash("confirmed");
+    await connection().confirmTransaction({ signature: sent.signature, ...bh }, "confirmed");
+
+    expect((await getAssetInfo(item.asset!, { fresh: true }))?.owner).toBe(owner.publicKey.toBase58());
+    expect(await usdcBalance(bot.publicKey)).toBe(fromUsdc(35));
+    let status = "pending";
+    for (let i = 0; i < 20 && status === "pending"; i++) {
+      status = (await mcpCall("order_status", { order_id: buy.order_id })).status;
+      if (status === "pending") await new Promise((r) => setTimeout(r, 1500));
+    }
+    expect(status).toBe("paid");
   });
 });
 

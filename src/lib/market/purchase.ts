@@ -1,6 +1,7 @@
 // Prepares the atomic purchase (§7.4) for a signed offer, after every guard in the spec.
-import { PublicKey, Keypair, type TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, Keypair, VersionedTransaction, type TransactionInstruction } from "@solana/web3.js";
 import { and, eq, sql } from "drizzle-orm";
+import nacl from "tweetnacl";
 
 import { db, schema } from "@/db";
 import type { OrderEvent } from "@/db/schema";
@@ -53,11 +54,20 @@ export async function checkOfferPurchasable(offer: Offer) {
   return { asset, item, merchant };
 }
 
-export async function preparePurchase(offerId: string, account: string): Promise<{ transaction: string; message: string; order: Order }> {
+export type PurchaseOptions = {
+  recipient?: string; // wallet that gets the NFT when an agent's wallet pays for its owner
+  maxPriceUsdc?: bigint; // the agent's spending cap for this purchase, base units
+};
+
+export async function preparePurchase(offerId: string, account: string, opts: PurchaseOptions = {}): Promise<{ transaction: string; message: string; order: Order }> {
   const offer = await getOffer(offerId);
   if (!offer) throw new PurchaseError("Offer not found", 404);
   const buyer = parseAccount(account);
-  if (buyer.toBase58() === offer.sellerWallet) throw new PurchaseError("You can't buy your own listing");
+  const recipient = opts.recipient ? parseAccount(opts.recipient) : buyer;
+  if (buyer.toBase58() === offer.sellerWallet || recipient.toBase58() === offer.sellerWallet) throw new PurchaseError("You can't buy your own listing");
+  if (opts.maxPriceUsdc !== undefined && offer.priceUsdc > opts.maxPriceUsdc) {
+    throw new PurchaseError(`This costs ${formatUsdc(offer.priceUsdc)} USDC, over the ${formatUsdc(opts.maxPriceUsdc)} USDC limit`, 402);
+  }
   const { asset, item } = await checkOfferPurchasable(offer);
 
   const balance = await usdcBalance(buyer);
@@ -71,13 +81,14 @@ export async function preparePurchase(offerId: string, account: string): Promise
     .insert(schema.orders)
     .values({
       offerId: offer.id,
-      buyerWallet: buyer.toBase58(),
+      // The order belongs to whoever gets the NFT; the confirm step checks it landed there.
+      buyerWallet: recipient.toBase58(),
       sellerWallet: offer.sellerWallet,
       asset: offer.asset,
       amountUsdc: offer.priceUsdc,
       feeUsdc: fee,
       reference: reference.toBase58(),
-      events: [{ s: "pending", at: new Date().toISOString() }],
+      events: [{ s: "pending", at: new Date().toISOString(), ...(recipient.equals(buyer) ? {} : { payer: buyer.toBase58() }) }],
     })
     .returning();
 
@@ -86,6 +97,7 @@ export async function preparePurchase(offerId: string, account: string): Promise
     feePayer: feePayer().publicKey,
     settlement: settlementKey().publicKey,
     buyer,
+    recipient,
     seller: new PublicKey(offer.sellerWallet),
     treasury: treasury(),
     mint: usdcMint(),
@@ -99,6 +111,29 @@ export async function preparePurchase(offerId: string, account: string): Promise
   const { blockhash } = await connection().getLatestBlockhash("confirmed");
   const transaction = guardAndSign(compile(ixs, feePayer().publicKey, blockhash), ixs, feePayer(), [settlementKey()]);
   return { transaction, message: `Buy ${item.title} for ${formatUsdc(offer.priceUsdc)} USDC`, order };
+}
+
+// Sends a purchase the buyer has signed, for agents without their own RPC. Only transactions our fee
+// payer already signed are relayed, and that signature breaks if anything in the message changed.
+export async function sendSignedPurchase(base64: string) {
+  let tx: VersionedTransaction;
+  try {
+    tx = VersionedTransaction.deserialize(Buffer.from(base64, "base64"));
+  } catch {
+    throw new PurchaseError("transaction is not a base64 Solana transaction");
+  }
+  const keys = tx.message.staticAccountKeys;
+  const message = tx.message.serialize();
+  if (!keys[0]?.equals(feePayer().publicKey) || !nacl.sign.detached.verify(message, tx.signatures[0], keys[0].toBytes())) {
+    throw new PurchaseError("Not a VeriChainX purchase transaction", 400);
+  }
+  const unsigned = tx.signatures.findIndex((sig, i) => !nacl.sign.detached.verify(message, sig, keys[i].toBytes()));
+  if (unsigned !== -1) throw new PurchaseError(`Missing or invalid signature for ${keys[unsigned].toBase58()}`, 400);
+  try {
+    return await connection().sendRawTransaction(tx.serialize(), { maxRetries: 3 });
+  } catch (err) {
+    throw new PurchaseError(`The network rejected the transaction: ${(err as Error).message.slice(0, 200)}`, 409);
+  }
 }
 
 async function appendEvent(orderId: string, ev: OrderEvent, set: Partial<Order> = {}) {

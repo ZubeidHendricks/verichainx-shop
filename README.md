@@ -142,9 +142,14 @@ For clients that only speak stdio: `npx -y mcp-remote https://<your deployment>/
 | `verify_item` | Looks up a VeriChainX item by its NFT address: owner, maker, origin record |
 | `verify_offer_signature` | Checks a signed offer envelope and whether its signer is a registered merchant |
 | `prepare_purchase` | Payment link and Blink for a maker offer that still passes; refuses offers labelled avoid |
+| `buy_with_agent_wallet` | For bots with their own Solana wallet: re-checks the offer, enforces a spending cap, and returns a transaction that pays from the bot's USDC and moves the NFT to its owner |
+| `send_transaction` | Submits the purchase once the bot has signed it |
+| `order_status` | Tracks the order: pending, paid, shipped, delivered, each step with its Solana transaction |
 
-Nothing in the server can move funds: maker purchases are signed by the shopper in their own wallet,
-and store items are bought on the store's own checkout.
+Nothing in the server can move funds on its own. Maker purchases are signed by the shopper's wallet or
+by the agent's own wallet (fund it with only what it may spend); store items are bought on the store's
+own checkout. `scripts/agent-buy.mts` is a complete bot that funds itself from the devnet faucet, finds a
+recommended offer and buys it: `npx tsx scripts/agent-buy.mts https://verichainx-shop.vercel.app "leather wallet"`.
 
 ## Layout
 

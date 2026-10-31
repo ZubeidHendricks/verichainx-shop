@@ -45,7 +45,7 @@ export type Fingerprint = {
   fallbackUsed: boolean;
 };
 
-export type OrderEvent = { s: string; at: string; sig?: string; note?: string };
+export type OrderEvent = { s: string; at: string; sig?: string; note?: string; payer?: string };
 
 export const merchants = pgTable("merchants", {
   id: uuid("id").primaryKey().defaultRandom(),

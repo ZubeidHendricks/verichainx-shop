@@ -71,6 +71,19 @@ describe("purchase transaction (§7.4)", () => {
     expect(new Set(signers)).toEqual(new Set([feePayer.publicKey, t.buyer, settlement.publicKey].map((k) => k.toBase58())));
   });
 
+  it("an agent's wallet can pay while the NFT goes to its owner", () => {
+    const owner = pk();
+    const t = template({ recipient: owner });
+    const core = purchaseInstructions(t)[3];
+    const keys = core.keys.map((k) => k.pubkey.toBase58());
+    expect(keys).toContain(owner.toBase58());
+    expect(keys).not.toContain(t.buyer.toBase58());
+    const tx = compile(purchaseInstructions(t), feePayer.publicKey, blockhash);
+    const signers = tx.message.staticAccountKeys.slice(0, tx.message.header.numRequiredSignatures).map((k) => k.toBase58());
+    expect(signers).toContain(t.buyer.toBase58());
+    expect(signers).not.toContain(owner.toBase58());
+  });
+
   it("omits the fee leg when the fee is zero and refuses a fee at or above the price", () => {
     expect(purchaseInstructions(template({ fee: 0n }))).toHaveLength(4);
     expect(() => purchaseInstructions(template({ fee: 349_000_000n }))).toThrow();

@@ -6,7 +6,10 @@ import { z } from "zod";
 
 import { findVerified, purchaseLinks, type RankedOffer, type StoreOffer } from "@/lib/agent/buyer";
 import { verifySolanaEnvelope, type Envelope } from "@/lib/agent/envelope";
+import { cluster } from "@/lib/env";
 import { clientIp, jsonSafe, rateLimit } from "@/lib/http";
+import { fromUsdc } from "@/lib/money";
+import { confirmOrder, preparePurchase, sendSignedPurchase } from "@/lib/market/purchase";
 import { formatPrice } from "@/lib/market/shopify-catalog";
 import { productFromUrl } from "@/lib/market/shopify-page";
 import { merchantByAgentKey, serviceAgentPubkey } from "@/lib/market/merchants";
@@ -133,6 +136,78 @@ const handler = createMcpHandler(
       async ({ offer_id }) => {
         const r = await purchaseLinks(offer_id);
         return "error" in r ? fail(r.error!) : json(r);
+      },
+    );
+
+    server.registerTool(
+      "buy_with_agent_wallet",
+      {
+        title: "Buy with the agent's own wallet",
+        description:
+          "For agents that hold their own Solana wallet and USDC. Re-checks the maker offer, refuses anything labelled avoid or priced over max_price_usdc, and returns a transaction that pays the seller from payer_wallet and moves the ownership NFT to recipient_wallet (the agent's owner; defaults to payer_wallet), atomically. VeriChainX pays the network fee. Sign it with payer_wallet's key, then submit it with send_transaction or any Solana RPC, and track it with order_status. Fund the agent's wallet with only what it may spend.",
+        inputSchema: z.object({
+          offer_id: z.string().min(4).max(100),
+          payer_wallet: z.string().min(32).max(44).describe("The agent's wallet; pays the USDC and signs"),
+          recipient_wallet: z.string().min(32).max(44).optional().describe("Who owns the item afterwards, e.g. the agent's owner"),
+          max_price_usdc: z.number().positive().describe("Spending cap for this purchase; the purchase is refused above it"),
+        }),
+      },
+      async ({ offer_id, payer_wallet, recipient_wallet, max_price_usdc }) => {
+        const checked = await purchaseLinks(offer_id);
+        if ("error" in checked) return fail(checked.error!);
+        try {
+          const r = await preparePurchase(offer_id, payer_wallet, { recipient: recipient_wallet, maxPriceUsdc: fromUsdc(max_price_usdc) });
+          return json({
+            order_id: r.order.id,
+            message: r.message,
+            label: checked.label,
+            price_usdc: checked.price_usdc,
+            payer_wallet,
+            recipient_wallet: r.order.buyerWallet,
+            transaction: r.transaction,
+            next: "Sign with payer_wallet (it is already signed by VeriChainX's fee payer and settlement key), then call send_transaction. The blockhash expires in about a minute.",
+          });
+        } catch (err) {
+          return fail((err as Error).message);
+        }
+      },
+    );
+
+    server.registerTool(
+      "send_transaction",
+      {
+        title: "Send a signed purchase",
+        description: "Submit a purchase transaction from buy_with_agent_wallet after the payer has signed it. Returns the Solana signature; then call order_status.",
+        inputSchema: z.object({ transaction: z.string().min(100).max(4000).describe("base64, fully signed") }),
+      },
+      async ({ transaction }) => {
+        try {
+          const sig = await sendSignedPurchase(transaction);
+          return json({ signature: sig, explorer: cluster().explorerTx(sig) });
+        } catch (err) {
+          return fail((err as Error).message);
+        }
+      },
+    );
+
+    server.registerTool(
+      "order_status",
+      {
+        title: "Track an order",
+        description: "Status of a VeriChainX order: pending, paid (USDC settled and the NFT moved), shipped, delivered or failed, with each step's Solana transaction.",
+        inputSchema: z.object({ order_id: z.string().uuid() }),
+      },
+      async ({ order_id }) => {
+        const o = await confirmOrder(order_id);
+        if (!o) return fail("Order not found");
+        return json({
+          order_id: o.id,
+          status: o.status,
+          owner_wallet: o.buyerWallet,
+          asset: o.asset,
+          amount_usdc: o.amountUsdc,
+          events: o.events.map((e) => ({ ...e, explorer: e.sig ? cluster().explorerTx(e.sig) : null })),
+        });
       },
     );
   },

@@ -24,7 +24,8 @@ import { ata } from "./usdc";
 export type PurchaseTemplate = {
   feePayer: PublicKey;
   settlement: PublicKey;
-  buyer: PublicKey;
+  buyer: PublicKey; // pays the USDC and signs
+  recipient?: PublicKey; // gets the NFT; defaults to the buyer (an agent's wallet can pay for its owner)
   seller: PublicKey;
   treasury: PublicKey;
   mint: PublicKey;
@@ -52,7 +53,7 @@ export function purchaseInstructions(t: PurchaseTemplate): TransactionInstructio
   if (t.fee > 0n) {
     ixs.push(createTransferCheckedInstruction(buyerAta, t.mint, ata(t.treasury, t.mint), t.buyer, t.fee, USDC_DECIMALS));
   }
-  ixs.push(transferInstruction({ asset: t.asset, authority: t.settlement, payer: t.feePayer, newOwner: t.buyer }));
+  ixs.push(transferInstruction({ asset: t.asset, authority: t.settlement, payer: t.feePayer, newOwner: t.recipient ?? t.buyer }));
   ixs.push(memoInstruction(memoText(t.memo)));
   return ixs;
 }

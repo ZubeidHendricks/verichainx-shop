@@ -7,7 +7,10 @@ const TOOLS = [
   ["check_product_page", "Check any Shopify product link before your agent buys: domain age, refund policy, reviews, replica and brand-copy wording, and dropship signs."],
   ["verify_item", "Look up a VeriChainX item by its Solana NFT address: current owner, maker and origin record."],
   ["verify_offer_signature", "Check a signed offer and whether its signer is a registered merchant agent."],
-  ["prepare_purchase", "A payment link and Blink for a maker offer that still passes. Refuses anything labelled avoid."],
+  ["prepare_purchase", "A payment link and Blink for a maker offer that still passes, for a shopper to sign in their own wallet. Refuses anything labelled avoid."],
+  ["buy_with_agent_wallet", "For bots with their own Solana wallet. Re-checks the offer, refuses anything over your spending cap, and returns one transaction that pays the maker from the bot's USDC and moves the ownership NFT to the bot's owner. We pay the network fee."],
+  ["send_transaction", "Submits the purchase once the bot has signed it."],
+  ["order_status", "Tracks the order from paid to delivered, with the Solana transaction for each step."],
 ] as const;
 
 export default function DevelopersPage() {
@@ -48,9 +51,34 @@ export default function DevelopersPage() {
       </section>
 
       <section className="grid gap-3">
+        <h2 className="display text-2xl">Let your bot pay in USDC</h2>
+        <p className="text-[var(--ink-soft)]">
+          Give your agent its own Solana wallet and fund it with only what it may spend. It finds a recommended offer, calls{" "}
+          <code className="mono">buy_with_agent_wallet</code> with a cap, signs, and sends. The item&apos;s ownership NFT lands in your wallet, not the
+          bot&apos;s, in the same transaction as the payment.
+        </p>
+        <ol className="raised grid list-decimal gap-1.5 p-4 pl-9 text-[var(--ink-soft)]">
+          <li>
+            <code className="mono">find_products</code> → pick a result labelled recommended
+          </li>
+          <li>
+            <code className="mono">buy_with_agent_wallet</code> with <code className="mono">payer_wallet</code>, <code className="mono">recipient_wallet</code> and{" "}
+            <code className="mono">max_price_usdc</code>
+          </li>
+          <li>Sign the returned transaction with the bot&apos;s key</li>
+          <li>
+            <code className="mono">send_transaction</code>, then <code className="mono">order_status</code> until it says paid
+          </li>
+        </ol>
+        <p className="text-sm text-[var(--ink-soft)]">
+          A complete bot that does this on devnet is in the repo at <code className="mono">scripts/agent-buy.mts</code>.
+        </p>
+      </section>
+
+      <section className="grid gap-3">
         <h2 className="display text-2xl">What it can&apos;t do</h2>
         <ul className="grid list-disc gap-1.5 pl-5 text-[var(--ink-soft)]">
-          <li>Move money. Maker purchases are signed by the shopper in their own wallet; store items are bought on the store&apos;s own checkout.</li>
+          <li>Move money on its own. Maker purchases are signed by the shopper&apos;s wallet or your bot&apos;s; store items are bought on the store&apos;s own checkout.</li>
           <li>Buy from stores that don&apos;t allow agents. We search through Shopify&apos;s catalog, which is built for agents, and never scrape or sign in to other retailers.</li>
           <li>Prove a physical item is genuine on its own. A clean scorecard means the seller and listing checked out, with the evidence attached.</li>
         </ul>
