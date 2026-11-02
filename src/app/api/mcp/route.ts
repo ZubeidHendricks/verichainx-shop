@@ -1,7 +1,7 @@
 // VeriChainX as an MCP server, for other developers' shopping agents. Streamable HTTP at /api/mcp.
 // The same checks and scorecards our own agent uses; labels are computed in code, and nothing here can
 // move funds (purchases are links the shopper signs in their own wallet or a store's own checkout).
-import { createMcpHandler } from "mcp-handler";
+import { createMcpHandler, withMcpAuth } from "mcp-handler";
 import { z } from "zod";
 
 import { findVerified, purchaseLinks, type RankedOffer, type StoreOffer } from "@/lib/agent/buyer";
@@ -10,7 +10,9 @@ import { cluster } from "@/lib/env";
 import { clientIp, jsonSafe, rateLimit } from "@/lib/http";
 import { fromUsdc } from "@/lib/money";
 import { confirmOrder, preparePurchase, sendSignedPurchase } from "@/lib/market/purchase";
+import { accountFor, chargeCheck, FREE_CHECKS, keyFromToken, prepareTopup } from "@/lib/market/api-keys";
 import { formatPrice } from "@/lib/market/shopify-catalog";
+import { addressSchema, chooseStoreShipping, startStoreCheckout } from "@/lib/market/shopify-checkout";
 import { productFromUrl } from "@/lib/market/shopify-page";
 import { merchantByAgentKey, serviceAgentPubkey } from "@/lib/market/merchants";
 import { verifyAsset } from "@/lib/verify/asset";
@@ -50,9 +52,33 @@ const storeView = (s: StoreOffer) => ({
   scorecard: scores(s.scorecard),
   evidence: s.check.evidence.map((e) => ({ id: e.id, ok: e.ok, text: e.text, source: e.source })),
   product_url: s.url,
+  variant_id: s.variant_id,
   checkout_url: s.recommendation === "avoid" ? null : s.checkout_url,
-  note: "Bought on the store's own checkout by the shopper; no ownership NFT.",
+  buy: s.recommendation === "avoid" ? "blocked" : "call start_store_checkout with product_url and variant_id for the delivered price and a prefilled checkout",
+  note: "Paid by the shopper on the store's own checkout (Shop Pay or card); no ownership NFT.",
 });
+
+// Who is calling: an API key (metered) or an anonymous IP (a few free searches an hour).
+type Caller = { keyId: string } | { ip: string };
+type Extra = { http?: { authInfo?: { extra?: Record<string, unknown> } } };
+const callerOf = (extra: Extra) => extra.http?.authInfo?.extra?.caller as Caller;
+const tokenOf = (extra: Extra) => String(extra.http?.authInfo?.extra?.token ?? "");
+
+// Searches and page checks are the billable verification calls; lookups, purchases and order
+// tracking are free (sales already pay the 1% fee).
+async function bill(extra: Extra, tool: string): Promise<string | null> {
+  const caller = callerOf(extra);
+  try {
+    if ("keyId" in caller) await chargeCheck(caller.keyId, tool);
+    else rateLimit(`mcp-anon:${caller.ip}`, 5, 3_600_000);
+    return null;
+  } catch (err) {
+    if ((err as { status?: number }).status === 429) {
+      return `Without an API key you get 5 searches or page checks an hour. Get a free key (${FREE_CHECKS} checks a month) at /developers and send it as 'Authorization: Bearer <key>'.`;
+    }
+    return (err as Error).message;
+  }
+}
 
 const json = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(jsonSafe(v)) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
@@ -72,7 +98,9 @@ const handler = createMcpHandler(
           size: z.string().max(10).optional(),
         }),
       },
-      async ({ query, max_price_usd, ships_to, size }) => {
+      async ({ query, max_price_usd, ships_to, size }, extra) => {
+        const refused = await bill(extra, "find_products");
+        if (refused) return fail(refused);
         const r = await findVerified({ item: query, budget_usd: max_price_usd, ships_to: ships_to?.toUpperCase(), size });
         return json({ makers: r.offers.map(makerView), stores: r.stores.map(storeView), declines: r.declines });
       },
@@ -86,7 +114,9 @@ const handler = createMcpHandler(
           "Check any Shopify product link before buying: store domain age, own domain, refund policy, reviews, replica and brand-copy wording, and dropship signs (supplier apps, 'Ships From' options, overseas or slow shipping). Returns a label and a scorecard.",
         inputSchema: z.object({ url: z.string().url().describe("https://<store>/products/<handle>") }),
       },
-      async ({ url }) => {
+      async ({ url }, extra) => {
+        const refused = await bill(extra, "check_product_page");
+        if (refused) return fail(refused);
         try {
           const p = await productFromUrl(url);
           const c = await checkStore(p);
@@ -210,18 +240,120 @@ const handler = createMcpHandler(
         });
       },
     );
+
+    server.registerTool(
+      "start_store_checkout",
+      {
+        title: "Start checkout on a Shopify store",
+        description:
+          "Open a checkout on the store for a Shopify product (a product_url from find_products or check_product_page), with the shopper's email and shipping address. Re-checks the store first and refuses Avoid. Returns the delivered price (shipping options, tax, automatic discounts), the payment options (Shop Pay, card) and continue_url: the store's prefilled checkout where the shopper reviews and pays. Only send the shopper's details with their permission; they go to the store, which stays the merchant of record.",
+        inputSchema: z.object({
+          product_url: z.string().url().describe("https://<store>/products/<handle>"),
+          variant_id: z.string().max(60).optional().describe("A specific variant; defaults to the one find_products picked or the first available"),
+          quantity: z.number().int().min(1).max(10).optional(),
+          email: z.string().email(),
+          shipping_address: addressSchema,
+          marketing_opt_in: z.boolean().optional().describe("Only if the shopper said yes or no to marketing from the store"),
+          share_data: z.boolean().optional().describe("Only if the shopper said whether the store may sell or share their data"),
+        }),
+      },
+      async ({ product_url, variant_id, quantity, email, shipping_address, marketing_opt_in, share_data }) => {
+        try {
+          const url = new URL(product_url);
+          if (variant_id) url.searchParams.set("variant", variant_id.replace(/^gid:\/\/shopify\/ProductVariant\//, ""));
+          const p = await productFromUrl(url.toString());
+          const c = await checkStore(p);
+          if (c.recommendation === "avoid") return fail(`Refused: this store is labelled avoid (${c.reasons.join("; ")})`);
+          const checkout = await startStoreCheckout({
+            store_domain: p.store.domain,
+            variant_id: p.variant_id,
+            quantity,
+            currency: p.currency,
+            email,
+            address: shipping_address,
+            consent: { marketing: marketing_opt_in, share_data },
+          });
+          return json({ label: c.recommendation, ...checkout, next: "Show the shopper the total, then send them to continue_url to pay. Use choose_store_shipping to change the shipping option." });
+        } catch (err) {
+          return fail((err as Error).message);
+        }
+      },
+    );
+
+    server.registerTool(
+      "choose_store_shipping",
+      {
+        title: "Change the shipping option",
+        description: "Pick another shipping option (an id from start_store_checkout's shipping_options) and get the updated total.",
+        inputSchema: z.object({ store_domain: z.string().max(253), checkout_id: z.string().max(200), shipping_option_id: z.string().max(200) }),
+      },
+      async (input) => {
+        try {
+          return json(await chooseStoreShipping(input));
+        } catch (err) {
+          return fail((err as Error).message);
+        }
+      },
+    );
+
+    server.registerTool(
+      "account",
+      {
+        title: "API key account",
+        description: `Your API key's free checks left this month (${FREE_CHECKS} a month), USDC balance, paid checks left and the last 30 days of usage. Also credits any top-up that has landed. Needs an API key.`,
+        inputSchema: z.object({}),
+      },
+      async (_args, extra) => {
+        const caller = callerOf(extra);
+        if (!("keyId" in caller)) return fail("Send an API key as 'Authorization: Bearer <key>'. Get one at /developers.");
+        const key = await keyFromToken(tokenOf(extra));
+        return key ? json(await accountFor(key)) : fail("Unknown API key");
+      },
+    );
+
+    server.registerTool(
+      "top_up_credits",
+      {
+        title: "Buy checks with USDC",
+        description:
+          "Prepay for checks in USDC on Solana (0.10 USDC a check). Returns a Solana Pay link any wallet can pay, and, with payer_wallet, a transaction for that wallet to sign and submit with send_transaction. Credit appears in account once the transfer lands. Needs an API key.",
+        inputSchema: z.object({
+          amount_usdc: z.number().min(1).max(10_000),
+          payer_wallet: z.string().min(32).max(44).optional().describe("The wallet paying; omit to get only the Solana Pay link"),
+        }),
+      },
+      async ({ amount_usdc, payer_wallet }, extra) => {
+        const caller = callerOf(extra);
+        if (!("keyId" in caller)) return fail("Send an API key as 'Authorization: Bearer <key>'. Get one at /developers.");
+        const key = await keyFromToken(tokenOf(extra));
+        if (!key) return fail("Unknown API key");
+        try {
+          return json(await prepareTopup(key, payer_wallet, amount_usdc));
+        } catch (err) {
+          return fail((err as Error).message);
+        }
+      },
+    );
   },
   { serverInfo: { name: "verichainx", version: "0.1.0" } },
 );
 
-// Free and keyless for now, rate-limited per IP; usage metering comes with API keys.
+// Every call gets a caller: its API key (an unknown key is refused), or its IP when there's none.
+const authed = withMcpAuth(handler, async (req, token) => {
+  if (!token) return { token: "", clientId: "anonymous", scopes: [], extra: { caller: { ip: clientIp(req) } } };
+  const key = await keyFromToken(token);
+  if (!key) throw new Error("unknown API key");
+  return { token, clientId: key.id, scopes: [], extra: { caller: { keyId: key.id }, token } };
+});
+
 async function guarded(req: Request) {
+  const keyed = /^Bearer\s+vcx_/i.test(req.headers.get("authorization") ?? "");
   try {
-    rateLimit(`mcp:${clientIp(req)}`, 30);
+    rateLimit(keyed ? `mcp-key:${req.headers.get("authorization")}` : `mcp:${clientIp(req)}`, keyed ? 120 : 30);
   } catch {
     return Response.json({ error: "Too many requests; slow down" }, { status: 429 });
   }
-  return handler(req);
+  return authed(req);
 }
 
 export { guarded as GET, guarded as POST, guarded as DELETE };

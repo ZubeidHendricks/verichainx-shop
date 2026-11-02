@@ -7,6 +7,7 @@ import { BuyButton } from "./BuyButton";
 import { Hallmark, ringFor } from "./Hallmark";
 import { LABEL, labelColor, type Item } from "./items";
 import { ScoreCard } from "./ScoreCard";
+import { StoreCheckout } from "./StoreCheckout";
 
 const dot = (ok: boolean | null) => (ok === true ? "var(--pass)" : ok === false ? "var(--fail)" : "var(--muted)");
 
@@ -86,12 +87,14 @@ export function ItemDrawer({ item, onClose }: { item: Item | null; onClose: () =
                 <p className="text-xs text-[var(--ink-soft)]">One signature in your wallet: USDC to the maker, and the ownership NFT to you, in the same transaction.</p>
               </>
             ) : item.store ? (
-              <>
-                <a className="btn btn-primary" href={item.store.checkout_url} target="_blank" rel="noreferrer">
-                  Buy on {item.domain} ↗
-                </a>
-                <p className="text-xs text-[var(--ink-soft)]">You check out on the store&apos;s own site. There&apos;s no ownership NFT.</p>
-              </>
+              <StoreCheckout
+                key={item.key}
+                domain={item.domain ?? item.store.store.public_domain}
+                storeDomain={item.store.store.domain}
+                variantId={item.store.variant_id}
+                currency={item.store.currency}
+                checkoutUrl={item.store.checkout_url}
+              />
             ) : null}
           </div>
 

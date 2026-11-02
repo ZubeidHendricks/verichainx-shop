@@ -126,11 +126,15 @@ The devnet flows:
 
 ## MCP server (for other developers' agents)
 
-VeriChainX's checks are available to any agent as an MCP server at `/api/mcp` (Streamable HTTP, free
-and keyless for now, 30 calls a minute per IP).
+VeriChainX's checks are available to any agent as an MCP server at `/api/mcp` (Streamable HTTP).
+Create an API key at `/developers` (or `POST /api/keys` with `{ "name": "..." }`) and send it as
+`Authorization: Bearer <key>`. Each key gets 100 free checks a month, then 0.10 USDC a check, prepaid in
+USDC on Solana with `top_up_credits` (or `POST /api/keys/topup`). A check is one `find_products` or
+`check_product_page` call; lookups, purchases and order tracking are free. Without a key: 5 checks an
+hour per IP.
 
 ```json
-{ "mcpServers": { "verichainx": { "url": "https://<your deployment>/api/mcp" } } }
+{ "mcpServers": { "verichainx": { "url": "https://<your deployment>/api/mcp", "headers": { "Authorization": "Bearer vcx_..." } } } }
 ```
 
 For clients that only speak stdio: `npx -y mcp-remote https://<your deployment>/api/mcp`.
@@ -145,10 +149,14 @@ For clients that only speak stdio: `npx -y mcp-remote https://<your deployment>/
 | `buy_with_agent_wallet` | For bots with their own Solana wallet: re-checks the offer, enforces a spending cap, and returns a transaction that pays from the bot's USDC and moves the NFT to its owner |
 | `send_transaction` | Submits the purchase once the bot has signed it |
 | `order_status` | Tracks the order: pending, paid, shipped, delivered, each step with its Solana transaction |
+| `start_store_checkout` | Shopify store items: re-checks the store, opens a checkout with the shopper's address and returns the delivered price and a prefilled checkout link (Shop Pay or card) |
+| `choose_store_shipping` | Switches the store checkout's shipping option and returns the new total |
+| `account` | The key's free checks left, USDC balance and last 30 days of usage |
+| `top_up_credits` | Prepays checks in USDC: a Solana Pay link, or a transaction for the agent's wallet to sign |
 
 Nothing in the server can move funds on its own. Maker purchases are signed by the shopper's wallet or
-by the agent's own wallet (fund it with only what it may spend); store items are bought on the store's
-own checkout. `scripts/agent-buy.mts` is a complete bot that funds itself from the devnet faucet, finds a
+by the agent's own wallet (fund it with only what it may spend); store items are paid for by the shopper
+on the store's own checkout, which `start_store_checkout` opens prefilled through Shopify's Checkout MCP. `scripts/agent-buy.mts` is a complete bot that funds itself from the devnet faucet, finds a
 recommended offer and buys it: `npx tsx scripts/agent-buy.mts https://verichainx-shop.vercel.app "leather wallet"`.
 
 ## Layout

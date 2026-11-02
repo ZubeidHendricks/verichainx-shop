@@ -31,13 +31,14 @@ export function pageExtras(html: string) {
   return { currency, rating: value && count ? { value: Number(value), count: Number(count) } : null };
 }
 
+// Only public store domains: no IP addresses, localhost or internal names (these fetches run on our server).
+export const isPublicHost = (host: string) =>
+  /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(host) && !/(^|\.)(localhost|local|internal|lan|home|arpa)$/i.test(host);
+
 export async function productFromUrl(raw: string, fetcher: typeof fetch = fetch): Promise<StoreProduct> {
   const url = new URL(raw);
   if (url.protocol !== "https:") throw new Error("Use an https:// product link");
-  // Only public store domains: no IP addresses, localhost or internal names (this runs on our server).
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(url.hostname) || /(^|\.)(localhost|local|internal|lan|home|arpa)$/i.test(url.hostname)) {
-    throw new Error("Use a public store's product link");
-  }
+  if (!isPublicHost(url.hostname)) throw new Error("Use a public store's product link");
   const handle = url.pathname.match(/\/products\/([^/?#]+)/)?.[1];
   if (!handle) throw new Error("That isn't a Shopify product link (expected …/products/<name>)");
   const base = `https://${url.hostname}`;
