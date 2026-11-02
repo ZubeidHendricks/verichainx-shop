@@ -29,6 +29,7 @@ import { GET as actionGet, POST as actionPost } from "@/app/api/actions/offer/[o
 import { POST as claimPost } from "@/app/api/actions/claim/[claimId]/route";
 import { POST as webhookPost } from "@/app/shopify/webhooks/orders-paid/route";
 import { POST as mcpPost } from "@/app/api/mcp/route";
+import { createApiKey } from "@/lib/market/api-keys";
 
 const run = Date.now().toString(36);
 const photo = (hue: string, label: string) =>
@@ -206,9 +207,9 @@ describe("5 · buy from a Blink", () => {
   });
 });
 
-async function mcpCall(name: string, args: Record<string, unknown>) {
+async function mcpCall(name: string, args: Record<string, unknown>, key?: string) {
   const res = await mcpPost(
-    post("http://x/api/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, { accept: "application/json, text/event-stream" }),
+    post("http://x/api/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, { accept: "application/json, text/event-stream", ...(key ? { authorization: `Bearer ${key}` } : {}) }),
   );
   const text = await res.text();
   const result = JSON.parse(text.slice(text.indexOf("data: ") + 6).split("\n")[0]).result;
@@ -245,6 +246,30 @@ describe("agent wallet · a bot pays in USDC for its owner (MCP)", () => {
       if (status === "pending") await new Promise((r) => setTimeout(r, 1500));
     }
     expect(status).toBe("paid");
+  });
+});
+
+describe("API credit · a developer prepays for checks in USDC (MCP)", () => {
+  it("the top-up lands in the treasury and is credited once", async () => {
+    const { key } = await createApiKey({ name: "Devnet top-up" });
+    const dev = Keypair.generate();
+    await mintTestUsdc(dev.publicKey, fromUsdc(20));
+    const before = await usdcBalance(treasury());
+
+    const top = await mcpCall("top_up_credits", { amount_usdc: 5, payer_wallet: dev.publicKey.toBase58() }, key);
+    expect(top).toMatchObject({ amount_usdc: "$5.00", checks: 50 });
+    expect(top.pay_url).toMatch(/^solana:/);
+    const tx = VersionedTransaction.deserialize(Buffer.from(top.transaction, "base64"));
+    tx.sign([dev]);
+    const sent = await mcpCall("send_transaction", { transaction: Buffer.from(tx.serialize()).toString("base64") });
+    const bh = await connection().getLatestBlockhash("confirmed");
+    await connection().confirmTransaction({ signature: sent.signature, ...bh }, "confirmed");
+
+    expect((await usdcBalance(treasury())) - before).toBe(fromUsdc(5));
+    const acct = await mcpCall("account", {}, key);
+    expect(acct).toMatchObject({ balance_usdc: "$5.00", paid_checks_left: 50 });
+    expect(acct.topups[0]).toMatchObject({ status: "paid", tx: sent.signature });
+    expect((await mcpCall("account", {}, key)).balance_usdc).toBe("$5.00");
   });
 });
 

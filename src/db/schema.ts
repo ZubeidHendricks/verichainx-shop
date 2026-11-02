@@ -1,5 +1,6 @@
 // Data model from SOLANA_APP_PLAN.md §12, plus the columns the flows need (service-held keys,
 // resale offers, single-use nonces and a dev mail outbox).
+import { sql } from "drizzle-orm";
 import {
   bigint,
   index,
@@ -211,3 +212,38 @@ export const resaleListings = pgTable("resale_listings", {
   active: integer("active").notNull().default(1),
   createdAt: createdAt(),
 }, (t) => [index("resale_asset_idx").on(t.asset)]);
+
+// Developer API keys for the MCP server (§ verification API). Only a hash of the key is stored.
+// 100 free checks a calendar month, then prepaid USDC credit at a fixed price per check.
+export const apiKeys = pgTable("api_keys", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  contact: text("contact"),
+  prefix: text("prefix").notNull(),
+  keyHash: text("key_hash").notNull().unique(),
+  balanceUsdc: usdc("balance_usdc").notNull().default(sql`0`),
+  freeMonth: text("free_month").notNull().default(""),
+  freeUsed: integer("free_used").notNull().default(0),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: createdAt(),
+});
+
+// One row per billable call: free (counted against the month) or paid from the balance.
+export const apiUsage = pgTable("api_usage", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  keyId: uuid("key_id").notNull().references(() => apiKeys.id),
+  tool: text("tool").notNull(),
+  costUsdc: usdc("cost_usdc").notNull(),
+  createdAt: createdAt(),
+}, (t) => [index("api_usage_key_idx").on(t.keyId, t.createdAt)]);
+
+// USDC top-ups, found on chain by their Solana Pay reference like orders are.
+export const apiTopups = pgTable("api_topups", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  keyId: uuid("key_id").notNull().references(() => apiKeys.id),
+  amountUsdc: usdc("amount_usdc").notNull(),
+  reference: text("reference").notNull().unique(),
+  txSig: text("tx_sig").unique(),
+  status: text("status").notNull().default("pending"),
+  createdAt: createdAt(),
+});
