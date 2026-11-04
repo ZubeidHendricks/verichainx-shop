@@ -55,7 +55,9 @@ const storeView = (s: StoreOffer) => ({
   variant_id: s.variant_id,
   checkout_url: s.recommendation === "avoid" ? null : s.checkout_url,
   buy: s.recommendation === "avoid" ? "blocked" : "call start_store_checkout with product_url and variant_id for the delivered price and a prefilled checkout",
-  note: "Paid by the shopper on the store's own checkout (Shop Pay or card); no ownership NFT.",
+  note: s.check.certified
+    ? "Paid by the shopper on the store's own checkout (Shop Pay or card). Certified by VeriChainX: each unit is registered to the buyer's order email as an ownership NFT that VeriChainX holds for them; the shopper needs no wallet."
+    : "Paid by the shopper on the store's own checkout (Shop Pay or card); no ownership NFT.",
 });
 
 // Who is calling: an API key (metered) or an anonymous IP (a few free searches an hour).

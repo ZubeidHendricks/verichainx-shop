@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 
 import { api, signAndSend } from "@/lib/client/wallet-tx";
 
-type Claim = { id: string; asset: string; item: { title: string; photo: string } | null; claimed: boolean; claimed_by: string | null; expires_at: string; explorer: string | null };
+type Claim = { id: string; asset: string; item: { title: string; photo: string } | null; claimed: boolean; claimed_by: string | null; held: boolean; expires_at: string; explorer: string | null };
 
 export function ClaimFlow({ id }: { id: string }) {
   const wallet = useWallet();
@@ -17,10 +17,26 @@ export function ClaimFlow({ id }: { id: string }) {
   const [code, setCode] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ownWallet, setOwnWallet] = useState(false);
 
   useEffect(() => {
     api<Claim>(`/api/claims/${id}`).then(setClaim, (e) => setStatus((e as Error).message));
   }, [id]);
+
+  // The default: no wallet. VeriChainX keeps the NFT for the order email and signs the shopper in.
+  async function keep() {
+    setBusy(true);
+    setStatus("Registering it to you…");
+    try {
+      await api(`/api/claims/${id}/keep`, { json: { code } });
+      setClaim(await api<Claim>(`/api/claims/${id}`));
+      setStatus(null);
+    } catch (err) {
+      setStatus((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit() {
     if (!wallet.publicKey) return setVisible(true);
@@ -51,7 +67,11 @@ export function ClaimFlow({ id }: { id: string }) {
         <h1 className="display text-5xl">{claim.item?.title ?? "Your item"}</h1>
         {claim.claimed ? (
           <p>
-            Claimed. The NFT is in wallet <span className="mono">{claim.claimed_by?.slice(0, 6)}…</span>.{" "}
+            {claim.held ? (
+              <>It&apos;s registered to you, and we keep the record safe. <Link className="link" href="/mine">See your items</Link></>
+            ) : (
+              <>Claimed. The NFT is in wallet <span className="mono">{claim.claimed_by?.slice(0, 6)}…</span>.</>
+            )}{" "}
             <Link className="link" href={`/i/${claim.asset}`}>See the item record</Link>
           </p>
         ) : (
@@ -59,15 +79,23 @@ export function ClaimFlow({ id }: { id: string }) {
             className="grid gap-3"
             onSubmit={(e) => {
               e.preventDefault();
-              submit();
+              if (ownWallet) submit();
+              else keep();
             }}
           >
-            <p className="text-[var(--ink-soft)]">Enter the 6-digit code from your order email. The NFT moves to the wallet you connect, once.</p>
+            <p className="text-[var(--ink-soft)]">
+              Enter the 6-digit code from your order email to register the item to you. There&apos;s no app or wallet to set up: we keep the record
+              safe, and you can see it any time by signing in with your email.
+            </p>
             <label htmlFor="code" className="sr-only">Claim code</label>
             <input id="code" className="field mono max-w-[12rem] text-lg tracking-[0.3em]" inputMode="numeric" pattern="\d{6}" maxLength={6} placeholder="000000" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
             <button className="btn btn-primary w-fit" disabled={busy || code.length !== 6}>
-              {wallet.publicKey ? "Claim to my wallet" : "Connect wallet to claim"}
+              {ownWallet ? (wallet.publicKey ? "Claim to my wallet" : "Connect wallet to claim") : "Register it to me"}
             </button>
+            <label className="flex items-center gap-2 text-sm text-[var(--ink-soft)]">
+              <input type="checkbox" checked={ownWallet} onChange={(e) => setOwnWallet(e.target.checked)} />
+              I have a Solana wallet and want the NFT in it
+            </label>
           </form>
         )}
         {status && <p role="status" className="text-sm text-[var(--ink-soft)]">{status}</p>}

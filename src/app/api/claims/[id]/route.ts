@@ -16,6 +16,8 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/claims/[id]">) 
       item: item ? { title: item.title, photo: item.photos[0] } : null,
       claimed: Boolean(claim.txSig),
       claimed_by: claim.txSig ? claim.claimedBy : null,
+      // Claimed without a wallet: VeriChainX holds it for the order email.
+      held: Boolean(claim.txSig && item?.heldFor),
       expires_at: claim.expiresAt,
       explorer: claim.txSig && claim.txSig !== "confirmed" ? cluster().explorerTx(claim.txSig) : null,
     });

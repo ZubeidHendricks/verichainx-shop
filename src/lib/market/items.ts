@@ -46,7 +46,7 @@ export function registrationRecord(r: {
 
 export const registrationHash = (record: unknown) => sha256Hex(canonicalJson(record));
 
-async function ensureCollection(m: Merchant): Promise<string> {
+export async function ensureCollection(m: Merchant): Promise<string> {
   if (m.collectionAsset) return m.collectionAsset;
   const uri = await storeFile(
     `merchants/${m.id}/collection.json`,

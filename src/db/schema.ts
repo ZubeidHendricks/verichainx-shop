@@ -68,6 +68,19 @@ export const merchants = pgTable("merchants", {
   shopifyShop: text("shopify_shop").unique(),
   shopifyTokenEnc: text("shopify_token_enc"),
   ownerWallet: text("owner_wallet").unique(),
+  // Sellers who sign in by email instead of a wallet. Only the hash of the address is kept.
+  ownerEmailHash: text("owner_email_hash").unique(),
+  createdAt: createdAt(),
+});
+
+// A wallet VeriChainX holds for a shopper, keyed by the hash of their order email, so a buyer owns
+// their NFTs without a crypto wallet. They see them by signing in with that email and can move any
+// of them to a wallet of their own.
+export const holders = pgTable("holders", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  emailHash: text("email_hash").notNull().unique(),
+  wallet: text("wallet").notNull().unique(),
+  secretEnc: text("secret_enc").notNull(),
   createdAt: createdAt(),
 });
 
@@ -92,9 +105,50 @@ export const items = pgTable(
     metadataUri: text("metadata_uri"),
     shopifyProductId: text("shopify_product_id"),
     status: itemStatus("status").notNull().default("draft"),
+    // Units minted when a certified product sells: the certificate, the unit's number, and the order
+    // line it was minted for (unique, so a retried webhook can't mint twice).
+    certificateId: uuid("certificate_id").references(() => certificates.id),
+    serial: integer("serial"),
+    unitRef: text("unit_ref").unique(),
+    // Set while the NFT sits in a wallet VeriChainX holds for its buyer; cleared when they move it out.
+    heldFor: uuid("held_for").references(() => holders.id),
     createdAt: createdAt(),
   },
   (t) => [index("items_merchant_idx").on(t.merchantId), index("items_asset_idx").on(t.asset)],
+);
+
+// A member's product variant as the certification agent judged it: certified (each sale mints the buyer an
+// ownership NFT) or not eligible, with the reasons. One per variant; the barcode is a normalised GTIN-14.
+export const certificates = pgTable(
+  "certificates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    merchantId: uuid("merchant_id")
+      .notNull()
+      .references(() => merchants.id),
+    shopifyProductId: text("shopify_product_id").notNull(),
+    shopifyVariantId: text("shopify_variant_id").notNull(),
+    barcode: text("barcode"),
+    gtin: text("gtin"),
+    title: text("title").notNull(),
+    variantTitle: text("variant_title"),
+    description: text("description").notNull().default(""),
+    category: text("category").notNull().default("general"),
+    priceUsdc: usdc("price_usdc").notNull(),
+    photos: text("photos").array().notNull().default([]),
+    status: text("status").notNull(), // certified | not_eligible
+    reasons: text("reasons").array().notNull().default([]),
+    evidence: jsonb("evidence").notNull().default([]),
+    fingerprint: jsonb("fingerprint").$type<Fingerprint>(),
+    // Hash of what was judged, so an unchanged product isn't re-checked; and the anchored record.
+    inputHash: text("input_hash").notNull(),
+    recordHash: text("record_hash"),
+    recordSig: text("record_sig"),
+    unitsMinted: integer("units_minted").notNull().default(0),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("certificates_variant_idx").on(t.merchantId, t.shopifyVariantId), index("certificates_gtin_idx").on(t.gtin)],
 );
 
 export const offers = pgTable(

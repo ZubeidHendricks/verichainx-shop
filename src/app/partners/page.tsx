@@ -14,8 +14,10 @@ export default function PartnersPage({ searchParams }: PageProps<"/partners">) {
         <p className="eyebrow">For Shopify stores</p>
         <h1 className="display text-[clamp(2.5rem,7vw,4.5rem)]">Every order ships with proof it&apos;s yours.</h1>
         <p className="text-lg text-[var(--ink-soft)]">
-          Install the app and your store becomes a verified seller to shopping agents. Register products from their Shopify photos. When an order is
-          paid, the buyer gets a one-time code to claim the item&apos;s ownership NFT into their own wallet.
+          Install the app and your store becomes a verified seller to shopping agents. Our agent checks every product in your catalog and certifies
+          the ones that pass. Each paid order of a certified product registers the item to its buyer with a new ownership NFT. Neither you nor your
+          customers need a crypto wallet: VeriChainX mints the NFTs, holds them for buyers under their order email, and pays every network fee.
+          Shoppers see their items by signing in with that email.
         </p>
       </div>
       <Suspense>
@@ -42,6 +44,18 @@ export default function PartnersPage({ searchParams }: PageProps<"/partners">) {
           <dd className="text-[var(--ink-soft)]">Resales of your items carry your origin record wherever they go.</dd>
         </div>
       </dl>
+      <section className="grid gap-3" aria-labelledby="certify-h">
+        <h2 id="certify-h" className="display text-2xl">What a product needs to be certified</h2>
+        <ul className="grid list-disc gap-1.5 pl-5 text-[var(--ink-soft)]">
+          <li>A GS1 barcode (UPC, EAN or GTIN) on every variant, used by that variant only. In-store codes don&apos;t count.</li>
+          <li>At least one product photo and a price.</li>
+          <li>No replica wording, and no widely copied brand unless it&apos;s your own store.</li>
+          <li>A store that passes the same checks shoppers&apos; agents run, with no signs of dropshipping.</li>
+        </ul>
+        <p className="text-[var(--ink-soft)]">
+          The agent runs when you install and whenever a product changes. Your dashboard shows each product&apos;s result and what to fix.
+        </p>
+      </section>
     </div>
   );
 }

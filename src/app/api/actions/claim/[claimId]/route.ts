@@ -21,7 +21,7 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/actions/claim/[
       type: "action",
       icon: item?.photos[0] ?? appUrl("/icon.png"),
       title: `Claim ${item?.title ?? "your item"}`,
-      description: "Your purchase comes with an ownership NFT that proves the item is genuine and yours. Enter the code from your order email.",
+      description: "Your purchase comes with an ownership NFT that proves the item is genuine and yours. Enter the code from your order email to claim it into this wallet.",
       label: "Claim NFT",
       disabled: done || expired,
       ...(done ? { error: { message: "Already claimed" } } : expired ? { error: { message: "This claim has expired" } } : {}),

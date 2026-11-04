@@ -14,6 +14,7 @@ export async function createMerchant(input: {
   domain?: string | null;
   payoutWallet?: string | null;
   ownerWallet?: string | null;
+  ownerEmailHash?: string | null;
   categories?: string[];
   shopifyShop?: string | null;
   domainVerified?: boolean;
@@ -29,6 +30,7 @@ export async function createMerchant(input: {
       domainVerifiedAt: input.domainVerified ? new Date() : null,
       payoutWallet: input.payoutWallet ?? null,
       ownerWallet: input.ownerWallet ?? null,
+      ownerEmailHash: input.ownerEmailHash ?? null,
       vaultWallet: vault.publicKey.toBase58(),
       vaultSecretEnc: encryptSecret(vault.secretKey),
       agentPubkey: Keypair.fromSecretKey(agent.secretKey).publicKey.toBase58(),

@@ -89,9 +89,12 @@ export async function completeInstall(params: URLSearchParams): Promise<Merchant
     merchant = await createMerchant({ name: info?.shop.name ?? shop.replace(".myshopify.com", ""), domain: info?.shop.primaryDomain.host ?? shop, shopifyShop: shop, domainVerified: true });
     [merchant] = await db().update(schema.merchants).set({ shopifyTokenEnc: encryptSecret(Buffer.from(token)) }).where(eq(schema.merchants.id, merchant.id)).returning();
   }
-  await adminGraphql(shop, token, `mutation($url: URL!) { webhookSubscriptionCreate(topic: ORDERS_PAID, webhookSubscription: { uri: $url, format: JSON }) { userErrors { message } } }`, {
-    url: appUrl("/shopify/webhooks/orders-paid"),
-  }).catch((err) => console.warn("[shopify] webhook subscription:", err.message));
+  // Paid orders mint the buyers' NFTs; product changes send the catalog back to the certification agent.
+  for (const [topic, path] of [["ORDERS_PAID", "/shopify/webhooks/orders-paid"], ["PRODUCTS_CREATE", "/shopify/webhooks/products"], ["PRODUCTS_UPDATE", "/shopify/webhooks/products"]]) {
+    await adminGraphql(shop, token, `mutation($url: URL!) { webhookSubscriptionCreate(topic: ${topic}, webhookSubscription: { uri: $url, format: JSON }) { userErrors { message } } }`, {
+      url: appUrl(path),
+    }).catch((err) => console.warn(`[shopify] ${topic} webhook subscription:`, err.message));
+  }
   return merchant;
 }
 
@@ -116,17 +119,64 @@ export async function listProducts(m: Merchant): Promise<ShopifyProduct[]> {
   }));
 }
 
-type PaidOrder = { id: number | string; email?: string; contact_email?: string; customer?: { email?: string }; line_items: { product_id: number | string | null }[] };
+// The store's active catalog for the certification agent: every variant with its barcode, plus the shop's
+// currency and refund policy.
+export type CatalogVariant = { id: string; title: string; price: string; barcode: string | null };
+export type CatalogProduct = { id: string; legacyId: string; handle: string; title: string; description: string; productType: string; vendor: string; url: string | null; images: string[]; variants: CatalogVariant[] };
+export type Catalog = { currency: string; refundPolicy: string | null; products: CatalogProduct[] };
+
+export async function listCatalog(m: Merchant): Promise<Catalog> {
+  if (!m.shopifyShop || !m.shopifyTokenEnc) return { currency: "USD", refundPolicy: null, products: [] };
+  const token = Buffer.from(decryptSecret(m.shopifyTokenEnc)).toString();
+  type Node = { id: string; legacyResourceId: string; handle: string; title: string; description: string; productType: string; vendor: string; onlineStoreUrl: string | null; images: { nodes: { url: string }[] }; variants: { nodes: { legacyResourceId: string; title: string; price: string; barcode: string | null }[] } };
+  const data = await adminGraphql<{ shop: { currencyCode: string; shopPolicies: { type: string; url: string }[] }; products: { nodes: Node[] } }>(
+    m.shopifyShop,
+    token,
+    `{ shop { currencyCode shopPolicies { type url } }
+       products(first: 100, query: "status:active", sortKey: UPDATED_AT, reverse: true) { nodes {
+         id legacyResourceId handle title description productType vendor onlineStoreUrl
+         images(first: 4) { nodes { url } }
+         variants(first: 50) { nodes { legacyResourceId title price barcode } } } } }`,
+  );
+  return {
+    currency: data.shop.currencyCode,
+    refundPolicy: data.shop.shopPolicies.find((x) => x.type === "REFUND_POLICY")?.url ?? null,
+    products: data.products.nodes.map((p) => ({
+      id: p.id,
+      legacyId: p.legacyResourceId,
+      handle: p.handle,
+      title: p.title,
+      description: p.description,
+      productType: p.productType,
+      vendor: p.vendor,
+      url: p.onlineStoreUrl,
+      images: p.images.nodes.map((i) => i.url),
+      variants: p.variants.nodes.map((v) => ({ id: v.legacyResourceId, title: v.title, price: v.price, barcode: v.barcode })),
+    })),
+  };
+}
+
+export type PaidOrder = { id: number | string; email?: string; contact_email?: string; customer?: { email?: string }; line_items: { id?: number | string; product_id: number | string | null; variant_id?: number | string | null; quantity?: number }[] };
+
+export const orderEmail = (order: PaidOrder) => order.email ?? order.contact_email ?? order.customer?.email ?? null;
 
 // orders/paid: one claim per registered line item (§11.3). Idempotent across webhook retries.
 export async function handleOrderPaid(shop: string, order: PaidOrder) {
   const merchant = await db().query.merchants.findFirst({ where: eq(schema.merchants.shopifyShop, shop) });
   if (!merchant) return [];
-  const email = order.email ?? order.contact_email ?? order.customer?.email;
+  const email = orderEmail(order);
   if (!email) return [];
   const claims = [];
   for (const li of order.line_items ?? []) {
     if (!li.product_id) continue;
+    // Certified variants get a fresh NFT per unit from the certification agent instead.
+    if (li.variant_id) {
+      const cert = await db().query.certificates.findFirst({
+        where: and(eq(schema.certificates.merchantId, merchant.id), eq(schema.certificates.shopifyVariantId, String(li.variant_id)), eq(schema.certificates.status, "certified")),
+        columns: { id: true },
+      });
+      if (cert) continue;
+    }
     const item = await db().query.items.findFirst({
       where: and(eq(schema.items.merchantId, merchant.id), eq(schema.items.shopifyProductId, String(li.product_id)), eq(schema.items.status, "listed")),
     });

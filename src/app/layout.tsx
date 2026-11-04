@@ -38,6 +38,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <nav className="flex items-center gap-1 text-sm sm:gap-5">
                 <Link href="/" className="hidden sm:inline">Shop</Link>
                 <Link href="/developers" className="hidden sm:inline">Developers</Link>
+                <Link href="/mine">My items</Link>
                 <Link href="/merchant">Sell</Link>
                 <Link href="/partners" className="hidden md:inline">Shopify</Link>
                 <WalletButton />

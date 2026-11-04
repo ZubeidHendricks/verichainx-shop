@@ -18,6 +18,7 @@ import { memoText } from "../canonical";
 import { USDC_DECIMALS } from "../money";
 import type { AssetInfo } from "./assets";
 import { transferInstruction } from "./assets";
+import { connection } from "./connection";
 import { memoInstruction } from "./memo";
 import { ata } from "./usdc";
 
@@ -102,6 +103,19 @@ export function assertMatchesTemplate(tx: VersionedTransaction, expected: Transa
   msg.instructions.forEach((ix, i) => {
     if (!sameIx(ix, want.instructions[i])) throw new TemplateMismatch(`instruction ${i} does not match the template`);
   });
+}
+
+// For transactions the service signs end to end (keys it holds for people without a wallet): the fee
+// payer pays, the given keys sign, and it waits for confirmation.
+export async function sendAsService(ixs: TransactionInstruction[], payer: Keypair, signers: Keypair[]) {
+  const conn = connection();
+  const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
+  const tx = compile(ixs, payer.publicKey, blockhash);
+  tx.sign([payer, ...signers]);
+  const signature = await conn.sendTransaction(tx);
+  const { value } = await conn.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
+  if (value.err) throw new Error(`transaction failed: ${JSON.stringify(value.err)}`);
+  return signature;
 }
 
 // Guard, then sign with the service keys only. Returns base64 for the wallet to add its signature.

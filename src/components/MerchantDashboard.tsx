@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/lib/client/wallet-tx";
 import { formatUsdc } from "@/lib/money";
+import { EmailSignIn } from "./EmailSignIn";
 
 type Me = {
   merchant: null | {
@@ -42,6 +43,7 @@ export function MerchantDashboard() {
     <div className="grid gap-10">
       <Header me={me} onChange={refresh} />
       <DomainCard me={me} onChange={refresh} />
+      {me.merchant.shopify_shop && <Certified />}
       <RegisterItem onDone={refresh} />
       <Items me={me} onChange={refresh} />
       <Orders me={me} onChange={refresh} />
@@ -74,16 +76,18 @@ function SignIn({ onDone }: { onDone: () => void }) {
     <section className="grid max-w-2xl gap-5">
       <h1 className="display text-[clamp(2.5rem,7vw,4.5rem)]">Register what you make. Get paid when it sells.</h1>
       <p className="text-lg text-[var(--ink-soft)]">
-        Each item you register gets an ownership NFT and an origin record built from its own marks. Shoppers&apos; agents find your offers, check them,
-        and pay you in USDC; the NFT goes to the buyer in the same transaction.
+        Each item you register gets a certificate of ownership and an origin record built from its own marks. Shoppers&apos; agents find your offers,
+        check them and buy; the certificate goes to the buyer with the sale. VeriChainX runs the blockchain side for you, so you don&apos;t need a
+        crypto wallet.
       </p>
-      <div className="flex flex-wrap gap-3">
-        <button className="btn btn-primary" onClick={signIn}>
-          {wallet.publicKey ? "Sign in with this wallet" : "Connect wallet to sign in"}
-        </button>
-        <Link className="btn btn-ghost" href="/partners">
+      <EmailSignIn as="seller" label="Email me a sign-in link" />
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+        <Link className="link" href="/partners">
           I sell on Shopify
         </Link>
+        <button className="link" onClick={signIn}>
+          {wallet.publicKey ? "Sign in with this wallet instead" : "Sign in with a Solana wallet instead"}
+        </button>
       </div>
       {status && <p role="status" className="text-[var(--ink-soft)]">{status}</p>}
     </section>
@@ -129,16 +133,22 @@ function Header({ me, onChange }: { me: Me; onChange: () => void }) {
           Store name
           <input className="field" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
-        <label className="grid gap-1 text-sm">
-          USDC payout wallet
-          <input className="field mono" value={payout} onChange={(e) => setPayout(e.target.value)} />
-        </label>
+        <details className="text-sm sm:col-span-1" open={m.payout_wallet !== m.vault_wallet}>
+          <summary className="cursor-pointer text-[var(--ink-soft)]">Crypto settings (optional)</summary>
+          <label className="mt-2 grid gap-1">
+            Your own USDC wallet for payouts
+            <input className="field mono" value={payout} onChange={(e) => setPayout(e.target.value)} />
+          </label>
+        </details>
         <button className="btn btn-primary">Save</button>
         {saved && <p role="status" className="text-sm text-[var(--ink-soft)] sm:col-span-3">{saved}</p>}
       </form>
       <p className="text-sm text-[var(--ink-soft)]">
-        Your items are held in a store vault (<span className="mono">{m.vault_wallet.slice(0, 6)}…</span>) until they sell, so agents can settle sales without your keys. Offers are
-        signed by your agent key <span className="mono">{m.agent_pubkey.slice(0, 6)}…</span>.
+        {m.shopify_shop
+          ? "Shoppers pay you through Shopify as usual. VeriChainX certifies your products and registers each one sold to its buyer, and pays every network fee. There's nothing crypto for you to set up."
+          : m.payout_wallet === m.vault_wallet
+            ? "VeriChainX holds your items and sales for you: agents pay in USDC, a digital dollar, and it's kept in your store account. Add a wallet of your own under crypto settings if you want payouts sent to it."
+            : "Sales are paid in USDC to your own wallet. Your items stay in your store account until they sell, so agents can complete sales without your keys."}
       </p>
     </section>
   );
@@ -335,6 +345,86 @@ function Orders({ me, onChange }: { me: Me; onChange: () => void }) {
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+type Cert = { id: string; title: string; variant: string | null; barcode: string | null; status: string; reasons: string[]; photo: string | null; units_minted: number; checked_at: string };
+
+// The certification agent's verdicts on the member's Shopify catalog. Certified variants get a new
+// ownership NFT for every unit sold; the rest say what to fix.
+function Certified() {
+  const [certs, setCerts] = useState<Cert[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => {
+    api<{ certificates: Cert[] }>("/api/shopify/certificates").then((r) => setCerts(r.certificates)).catch((e) => setNote((e as Error).message));
+  }, []);
+
+  async function run() {
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await api<{ certified: number; not_eligible: number; unchanged: number; skipped: number; certificates: Cert[] }>("/api/shopify/certificates", { json: {} });
+      setCerts(r.certificates);
+      setNote(`${r.certified} certified, ${r.not_eligible} need changes, ${r.unchanged} unchanged${r.skipped ? `, ${r.skipped} couldn't be checked (try again)` : ""}.`);
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const ok = certs?.filter((c) => c.status === "certified").length ?? 0;
+  return (
+    <section className="grid gap-3" aria-labelledby="certified-h">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 id="certified-h" className="display text-3xl">Certified products</h2>
+          <p className="text-[var(--ink-soft)]">
+            Our agent checks every product in your store: a GS1 barcode, photos, no replica wording, and the store checks. Each sale of a certified product registers it to the buyer with an ownership NFT that we hold for them. You don&apos;t mint anything or need a wallet.
+          </p>
+        </div>
+        <button className="btn btn-ghost" disabled={busy} onClick={run}>
+          {busy ? "Checking your catalog…" : "Check my catalog now"}
+        </button>
+      </div>
+      {note && <p className="text-sm text-[var(--ink-soft)]">{note}</p>}
+      {certs === null ? (
+        <p className="text-[var(--ink-soft)]">Loading…</p>
+      ) : !certs.length ? (
+        <p className="text-[var(--ink-soft)]">Nothing checked yet. The agent runs when you connect your store and whenever a product changes, or run it now.</p>
+      ) : (
+        <>
+          <p className="text-sm">
+            {ok} of {certs.length} variants certified
+          </p>
+          <ul className="grid gap-2">
+            {certs.map((c) => (
+              <li key={c.id} className="sheet grid grid-cols-[56px_1fr] items-center gap-3 p-2.5">
+                {c.photo ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={c.photo} alt="" className="h-14 w-14 rounded object-cover" />
+                ) : (
+                  <span className="h-14 w-14 rounded bg-[var(--vellum)]" />
+                )}
+                <div className="min-w-0">
+                  <p className="truncate font-semibold">
+                    {c.title}
+                    {c.variant && <span className="font-normal text-[var(--ink-soft)]"> · {c.variant}</span>}
+                  </p>
+                  <p className="text-sm">
+                    <span style={{ color: c.status === "certified" ? "var(--pass)" : "var(--fail)" }}>{c.status === "certified" ? "Certified" : "Not eligible"}</span>
+                    <span className="mono text-[var(--ink-soft)]"> · {c.barcode ? `barcode ${c.barcode}` : "no barcode"}</span>
+                    {c.status === "certified" && <span className="text-[var(--ink-soft)]"> · {c.units_minted} NFT{c.units_minted === 1 ? "" : "s"} minted</span>}
+                  </p>
+                  {c.status !== "certified" && <p className="text-sm text-[var(--ink-soft)]">To certify: {c.reasons.join("; ")}.</p>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }

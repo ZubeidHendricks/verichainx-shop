@@ -1,5 +1,5 @@
 import { connection } from "next/server";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 
 import { db, schema } from "@/db";
 import { errorResponse, jsonSafe } from "@/lib/http";
@@ -13,7 +13,8 @@ export async function GET() {
   try {
     const m = await currentMerchant();
     if (!m) return Response.json({ merchant: null });
-    const items = await db().query.items.findMany({ where: eq(schema.items.merchantId, m.id), orderBy: desc(schema.items.createdAt) });
+    // Units minted per sale of a certified product show under "Certified products", not here.
+    const items = await db().query.items.findMany({ where: and(eq(schema.items.merchantId, m.id), isNull(schema.items.certificateId)), orderBy: desc(schema.items.createdAt) });
     const offers = items.length
       ? await db().query.offers.findMany({ where: eq(schema.offers.merchantId, m.id), columns: { id: true } })
       : [];

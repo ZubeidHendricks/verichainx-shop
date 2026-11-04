@@ -52,11 +52,13 @@ export async function createClaim(args: { item: Item; merchant: Merchant; shopif
     `Claim the ownership NFT for ${args.item.title}`,
     [
       `Thanks for your order from ${args.merchant.name}.`,
-      `Your ${args.item.title} comes with an ownership NFT on Solana that proves it is genuine and yours.`,
+      `Your ${args.item.title} comes with a certificate of ownership that proves it is genuine and yours.`,
       ``,
       `Your one-time code: ${code}`,
-      `Claim it here: ${appUrl(`/claim/${id}`)}`,
-      `Or from any Blink-enabled wallet: ${claimBlinkUrl(id)}`,
+      `Register it to you here: ${appUrl(`/claim/${id}`)}`,
+      `There's no app or wallet to set up; we keep the record safe for you.`,
+      ``,
+      `The certificate is an NFT on Solana. To claim it into your own wallet instead, use the same page or any Blink-enabled wallet: ${claimBlinkUrl(id)}`,
       ``,
       `The code expires in ${CLAIM_TTL_DAYS} days.`,
     ].join("\n"),
@@ -69,13 +71,8 @@ export async function getClaim(id: string) {
   return db().query.claims.findFirst({ where: eq(schema.claims.id, id) });
 }
 
-export async function prepareClaim(claimId: string, account: string, code: string) {
-  let claimer: PublicKey;
-  try {
-    claimer = new PublicKey(account);
-  } catch {
-    throw new PurchaseError("account is not a valid Solana address");
-  }
+// Checks the one-time code; wrong codes count towards the limit.
+export async function checkClaimCode(claimId: string, code: string) {
   const claim = await getClaim(claimId);
   if (!claim) throw new PurchaseError("Claim not found", 404);
   if (claim.txSig || claim.claimedAt) throw new PurchaseError("This NFT has already been claimed", 409);
@@ -85,7 +82,12 @@ export async function prepareClaim(claimId: string, account: string, code: strin
     await db().update(schema.claims).set({ attempts: sql`${schema.claims.attempts} + 1` }).where(eq(schema.claims.id, claim.id));
     throw new PurchaseError("That code is not right", 403);
   }
-  // Single use: the claim binds to the first wallet that presents the right code.
+  return claim;
+}
+
+// Single use: the claim binds to the first wallet that presents the right code. Returns the item and
+// the asset, checked to still be in the store's vault and delegated to the settlement key.
+export async function bindClaim(claim: Claim, claimer: PublicKey) {
   const [bound] = await db()
     .update(schema.claims)
     .set({ claimedBy: claimer.toBase58() })
@@ -96,8 +98,20 @@ export async function prepareClaim(claimId: string, account: string, code: strin
   const item = await db().query.items.findFirst({ where: eq(schema.items.id, claim.itemId) });
   const merchant = item && (await db().query.merchants.findFirst({ where: eq(schema.merchants.id, item.merchantId) }));
   const asset = await getAssetInfo(claim.asset, { fresh: true });
-  if (!asset || !merchant || asset.owner !== merchant.vaultWallet) throw new PurchaseError("The NFT is no longer in the store's vault", 409);
+  if (!item || !asset || !merchant || asset.owner !== merchant.vaultWallet) throw new PurchaseError("The NFT is no longer in the store's vault", 409);
   if (asset.transferDelegate !== settlementKey().publicKey.toBase58()) throw new PurchaseError("The NFT is not set up for claiming", 409);
+  return { item, asset };
+}
+
+export async function prepareClaim(claimId: string, account: string, code: string) {
+  let claimer: PublicKey;
+  try {
+    claimer = new PublicKey(account);
+  } catch {
+    throw new PurchaseError("account is not a valid Solana address");
+  }
+  const claim = await checkClaimCode(claimId, code);
+  const { item, asset } = await bindClaim(claim, claimer);
 
   const ixs = claimInstructions({
     feePayer: feePayer().publicKey,
@@ -109,7 +123,7 @@ export async function prepareClaim(claimId: string, account: string, code: strin
   const { blockhash } = await connection().getLatestBlockhash("confirmed");
   const tx = compile(ixs, feePayer().publicKey, blockhash);
   assertMatchesTemplate(tx, ixs, feePayer().publicKey);
-  return { transaction: guardAndSign(tx, ixs, feePayer(), [settlementKey()]), message: `Claim ${item!.title}` };
+  return { transaction: guardAndSign(tx, ixs, feePayer(), [settlementKey()]), message: `Claim ${item.title}` };
 }
 
 // Marks the claim done once the NFT is in the claimer's wallet.

@@ -5,6 +5,7 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 
 import { db, schema } from "@/db";
+import { cluster } from "../env";
 import type { StoreProduct } from "../market/shopify-catalog";
 import { dropshipCheck, dropshipReason, storeFacts, type DropshipCheck, type StoreFacts } from "./dropship";
 import { REPLICA_TERMS, type Evidence, type Recommendation } from ".";
@@ -15,6 +16,7 @@ export type StoreCheck = {
   reasons: string[];
   domain_age_years: number | null;
   partner: { merchant_id: string; name: string } | null;
+  certified: { barcode: string | null; record_sig: string | null } | null;
   brand: string | null;
   brand_own_store: boolean;
   replica: boolean;
@@ -63,6 +65,16 @@ async function partnerFor(domain: string) {
   return m ? { merchant_id: m.id, name: m.name } : null;
 }
 
+// A member's certified variant: the shopper's order mints them an ownership NFT.
+async function certificateFor(merchantId: string, variantId: string) {
+  const id = variantId.split("/").pop() ?? variantId;
+  const c = await db().query.certificates.findFirst({
+    where: and(eq(schema.certificates.merchantId, merchantId), eq(schema.certificates.shopifyVariantId, id), eq(schema.certificates.status, "certified")),
+    columns: { barcode: true, recordSig: true },
+  });
+  return c ? { barcode: c.barcode, record_sig: c.recordSig } : null;
+}
+
 // Brands that are widely copied. A listing naming one, from a store that isn't the brand's own, can't be
 // confirmed as an authorised seller from public data.
 const BRANDS: [string, RegExp][] = [
@@ -95,7 +107,12 @@ export function brandIn(text: string) {
 
 export async function checkStore(
   p: StoreProduct,
-  deps: { age?: (d: string) => Promise<number | null>; partner?: (d: string) => Promise<StoreCheck["partner"]>; facts?: (p: StoreProduct) => Promise<StoreFacts> } = {},
+  deps: {
+    age?: (d: string) => Promise<number | null>;
+    partner?: (d: string) => Promise<StoreCheck["partner"]>;
+    facts?: (p: StoreProduct) => Promise<StoreFacts>;
+    certificate?: (merchantId: string, variantId: string) => Promise<StoreCheck["certified"]>;
+  } = {},
 ): Promise<StoreCheck> {
   const domain = p.store.public_domain;
   const ownDomain = !domain.endsWith(".myshopify.com");
@@ -104,6 +121,7 @@ export async function checkStore(
     (deps.partner ?? partnerFor)(domain).catch(() => null),
     (deps.facts ?? ((x: StoreProduct) => storeFacts(x)))(p).catch((): StoreFacts => ({ product: null, catalog: null, shipping: null })),
   ]);
+  const certified = partner ? await (deps.certificate ?? certificateFor)(partner.merchant_id, p.variant_id).catch(() => null) : null;
   const dropship = dropshipCheck(p, facts);
   const text = `${p.title} ${p.description}`;
   const brand = brandIn(text);
@@ -143,7 +161,9 @@ export async function checkStore(
         ]
       : []),
     ...dropship.evidence,
-    partner
+    certified
+      ? { id: "ORIGIN", check: "origin", ok: true, text: `Certified by VeriChainX${certified.barcode ? ` (barcode ${certified.barcode})` : ""}: each unit sold is registered to its buyer with an ownership NFT on Solana, no wallet needed`, source: certified.record_sig ? cluster().explorerTx(certified.record_sig) : undefined }
+      : partner
       ? { id: "ORIGIN", check: "origin", ok: true, text: `Registered VeriChainX maker (${partner.name}): its items can be verified on Solana` }
       : { id: "ORIGIN", check: "origin", ok: null, text: "No ownership NFT: buy on the store's own checkout" },
   );
@@ -170,5 +190,6 @@ export async function checkStore(
     if (!p.store.refund_policy) reasons.push("no refund policy listed");
   }
   if (dropship.level === "possible" && recommendation !== "avoid") reasons.push(dropshipReason(dropship));
-  return { recommendation, evidence, reasons, domain_age_years: age, partner, brand, brand_own_store: brandOwnStore, replica: Boolean(replica), dropship };
+  if (certified && recommendation !== "avoid") reasons.push("certified by VeriChainX: ownership NFT with every order");
+  return { recommendation, evidence, reasons, domain_age_years: age, partner, certified, brand, brand_own_store: brandOwnStore, replica: Boolean(replica), dropship };
 }

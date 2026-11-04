@@ -18,6 +18,7 @@ const short = (s: string, n = 6) => `${s.slice(0, n)}…${s.slice(-n)}`;
 const EVENT_LABEL: Record<string, string> = {
   mint: "Registered and minted",
   "origin": "Origin record anchored",
+  cert: "Product certified",
   "order:paid": "Sold (USDC and NFT moved together)",
   "order:shipped": "Shipped",
   "order:delivered": "Delivered",
@@ -126,6 +127,31 @@ async function ItemRecord({ params }: { params: Promise<{ asset: string }> }) {
         </ul>
         <p className="mono break-all text-[var(--ink-soft)]">registration_hash {v.attributes.registration_hash}</p>
       </section>
+
+      {v.certificate && (
+        <section className="grid gap-4" aria-labelledby="cert-h">
+          <h2 id="cert-h" className="display text-3xl">Certified product</h2>
+          <p className="text-[var(--ink-soft)]">
+            Unit {v.serial ? `#${v.serial} ` : ""}of a product VeriChainX&apos;s agent certified{v.certificate.barcode ? <> under barcode <span className="mono">{v.certificate.barcode}</span></> : null}, checked {v.certificate.checked_at.slice(0, 10)}. Its NFT was minted when it sold.
+          </p>
+          <ul className="grid gap-2">
+            {[...v.certificate.evidence, ...v.certificate.checks.map((c) => ({ ...c, source: undefined as string | undefined }))].map((e) => (
+              <li key={e.id} className="flex gap-3">
+                <span aria-hidden className="mt-2 h-2 w-2 shrink-0 rounded-full" style={{ background: e.ok ? "var(--pass)" : e.ok === false ? "var(--fail)" : "var(--muted)" }} />
+                <span>
+                  {e.text}
+                  {e.source && (
+                    <>
+                      {" "}
+                      <a className="link text-[var(--ink-soft)]" href={e.source} target="_blank" rel="noreferrer">memo ↗</a>
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {marks.length > 0 && (
         <section className="grid gap-4" aria-labelledby="marks-h">
