@@ -36,8 +36,8 @@ export default function PartnersPage({ searchParams }: PageProps<"/partners">) {
           <dd className="text-[var(--ink-soft)]">Products and orders only. We never change your store.</dd>
         </div>
         <div>
-          <dt className="font-semibold">Claims by email</dt>
-          <dd className="text-[var(--ink-soft)]">Buyers claim with a code sent to the order email, once, within 30 days.</dd>
+          <dt className="font-semibold">No wallets needed</dt>
+          <dd className="text-[var(--ink-soft)]">Buyers own their items through their order email. VeriChainX pays every fee.</dd>
         </div>
         <div>
           <dt className="font-semibold">Same checks as agents</dt>
