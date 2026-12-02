@@ -21,6 +21,7 @@ settings:
     TARGETED_DEVICE_FAMILY: "1"
     # The live site; override per run with the VCX_BASE_URL environment variable.
     VCX_BASE_URL: https://verichainx-shop.vercel.app
+    HB_BASE_URL: https://heybuddy-shoptogether-34xkz.ondigitalocean.app
   configs:
     Debug:
       SWIFT_OPTIMIZATION_LEVEL: -Onone
@@ -48,6 +49,7 @@ targets:
       properties:
         CFBundleDisplayName: HeyBuddy
         VCXBaseURL: $(VCX_BASE_URL)
+        HBBaseURL: $(HB_BASE_URL)
         UILaunchScreen: {}
         # Lets a debug build reach a dev server on this Mac (localhost); doesn't relax HTTPS anywhere else.
         NSAppTransportSecurity:

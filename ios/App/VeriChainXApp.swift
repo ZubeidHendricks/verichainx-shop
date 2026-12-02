@@ -9,6 +9,7 @@ struct VeriChainXApp: App {
         WindowGroup {
             TabView(selection: $tab) {
                 Tab("Shop", systemImage: "bag", value: "shop") { ShopView() }
+                Tab("Shop together", systemImage: "person.2", value: "together") { TogetherView() }
                 Tab("Scam check", systemImage: "checkmark.shield", value: "check") { CheckView() }
             }
             .tint(Theme.ink)

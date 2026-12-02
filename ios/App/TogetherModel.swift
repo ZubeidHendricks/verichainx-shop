@@ -1,0 +1,299 @@
+import Foundation
+import Observation
+
+// The signed-in HeyBuddy account and which party you're in.
+@MainActor
+@Observable
+final class TogetherSession {
+    private(set) var token: String? = HBTokenStore.load()
+    private(set) var user: HBUser?
+    var busy = false
+    var error: String?
+    // The party to reopen when the app comes back.
+    var cartID: String? = UserDefaults.standard.string(forKey: "hb.cartID") {
+        didSet { UserDefaults.standard.set(cartID, forKey: "hb.cartID") }
+    }
+
+    var signedIn: Bool { token != nil }
+
+    func restore() async {
+        guard let token, user == nil else { return }
+        do {
+            user = try await HBClient.me(token: token)
+        } catch is HBUnauthorized {
+            signOut()
+        } catch let e as APIError where e.message.localizedCaseInsensitiveContains("token") {
+            signOut()
+        } catch {
+            // Offline: keep the token and try again later.
+        }
+    }
+
+    func signIn(email: String, password: String, name: String?) async {
+        await run {
+            let auth = if let name {
+                try await HBClient.register(email: email, password: password, name: name)
+            } else {
+                try await HBClient.login(email: email, password: password)
+            }
+            HBTokenStore.save(auth.token)
+            self.token = auth.token
+            self.user = auth.user
+        }
+    }
+
+    func signOut() {
+        HBTokenStore.save(nil)
+        token = nil
+        user = nil
+        cartID = nil
+    }
+
+    func startParty(named name: String) async {
+        guard let token, let user else { return }
+        await run {
+            let vendor = try await HBClient.firstVendor(token: token)
+            let cart = try await HBClient.createCart(name: name, host: user.displayName, vendorID: vendor.id, token: token)
+            self.cartID = cart.id
+        }
+    }
+
+    func join(code: String) async {
+        guard let token, let user else { return }
+        let code = code.uppercased().filter { $0.isLetter || $0.isNumber }
+        guard code.count >= 6 else {
+            error = "Party codes are 8 letters and numbers."
+            return
+        }
+        await run { self.cartID = try await HBClient.accept(code: code, name: user.displayName, token: token) }
+    }
+
+    private func run(_ work: () async throws -> Void) async {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await work()
+        } catch is HBUnauthorized {
+            signOut()
+            error = HBUnauthorized().errorDescription
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct ChatLine: Identifiable, Equatable {
+    let id: String
+    let sender: String
+    let senderID: String?
+    let text: String
+    var product: HBProduct?
+    var mine: Bool
+}
+
+// One open party: the cart, who's in it, the chat, and the live connection.
+@MainActor
+@Observable
+final class PartyModel {
+    let cartID: String
+    private let token: String
+    let me: HBUser
+
+    var cart: HBCart?
+    var items: [HBItem] = []
+    var participants: [HBParticipant] = []
+    var chat: [ChatLine] = []
+    var inviteCode: String?
+    var live = false
+    var error: String?
+    var unauthorized = false
+    var catalog: [HBProduct] = []
+    var catalogLoading = false
+
+    @ObservationIgnored private var socket: HBPartySocket?
+
+    init(cartID: String, token: String, me: HBUser) {
+        self.cartID = cartID
+        self.token = token
+        self.me = me
+    }
+
+    var isHost: Bool { cart?.hostUserId == me.id }
+    var activeItems: [HBItem] { items.filter(\.isActive) }
+    var activePeople: [HBParticipant] { participants.filter(\.isActive) }
+    var total: Double { activeItems.reduce(0) { $0 + $1.totalPrice } }
+    var currency: String? { activeItems.first?.currency }
+
+    func open() async {
+        await attempt {
+            let cart = try await HBClient.cart(self.cartID, token: self.token)
+            self.cart = cart
+            self.items = cart.items ?? []
+            self.participants = cart.participants ?? []
+            if self.socket == nil { self.connect(vendorID: cart.vendorId) }
+            await self.loadInvite()
+        }
+    }
+
+    func close() {
+        socket?.close()
+        socket = nil
+    }
+
+    private func connect(vendorID: String) {
+        let s = HBPartySocket(
+            onMessage: { [weak self] type, userID, data in
+                Task { @MainActor in self?.handle(type, userID, data) }
+            },
+            onState: { [weak self] up in
+                Task { @MainActor in self?.live = up }
+            })
+        socket = s
+        s.connect(token: token, cartID: cartID, vendorID: vendorID)
+    }
+
+    private func loadInvite() async {
+        guard let invites = try? await HBClient.invites(cartID, token: token) else { return }
+        if let open = invites.first(where: { $0.status == "pending" || $0.status == "accepted" }) {
+            inviteCode = open.inviteCode
+        } else if isHost, let fresh = try? await HBClient.createInvite(cartID, token: token) {
+            inviteCode = fresh.inviteCode
+        }
+    }
+
+    // MARK: Live updates
+
+    private func handle(_ type: String, _ userID: String?, _ data: [String: Any]) {
+        switch type {
+        case "item_added", "item_updated", "quantity_changed", "item_voted":
+            if let item = decode(HBItem.self, data["item"]) { upsert(item) }
+        case "item_removed":
+            if let item = decode(HBItem.self, data["item"]) {
+                items.removeAll { $0.id == item.id }
+            } else if let id = data["itemId"] as? String {
+                items.removeAll { $0.id == id }
+            }
+        case "user_joined", "user_left":
+            Task { await refreshPeople() }
+        case "session_completed":
+            cart?.status = "completed"
+        case "chat_message":
+            guard let m = data["message"] as? [String: Any], let text = m["content"] as? String else { return }
+            let meta = m["metadata"] as? [String: Any]
+            var product: HBProduct?
+            if let pid = meta?["productId"] as? String, let title = meta?["productTitle"] as? String {
+                product = HBProduct(id: pid, title: title, price: meta?["productPrice"] as? Double ?? 0,
+                                    currency: nil, images: (meta?["productImage"] as? String).map { [$0] })
+            }
+            let line = ChatLine(id: m["id"] as? String ?? UUID().uuidString, sender: m["senderName"] as? String ?? "Someone",
+                                senderID: m["senderId"] as? String ?? userID, text: text, product: product, mine: false)
+            if !chat.contains(where: { $0.id == line.id }) { chat.append(line) }
+        case "checkout_started", "checkout_completed", "checkout_voided":
+            Task { await open() }
+        default:
+            break
+        }
+    }
+
+    private func upsert(_ item: HBItem) {
+        guard item.isActive else {
+            items.removeAll { $0.id == item.id }
+            return
+        }
+        var item = item
+        if let i = items.firstIndex(where: { $0.id == item.id }) {
+            // Keep the product we already have if the update didn't carry one.
+            if item.shownProduct == nil { item.product = items[i].product }
+            items[i] = item
+        } else {
+            if item.shownProduct == nil { item.product = catalog.first { $0.id == item.productId } }
+            items.append(item)
+        }
+    }
+
+    private func decode<T: Decodable>(_: T.Type, _ value: Any?) -> T? {
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let d = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: d)
+    }
+
+    private func refreshPeople() async {
+        if let p = try? await HBClient.participants(cartID, token: token) { participants = p }
+    }
+
+    // MARK: Actions
+
+    func loadCatalog() async {
+        guard catalog.isEmpty, let vendor = cart?.vendorId else { return }
+        catalogLoading = true
+        defer { catalogLoading = false }
+        await attempt { self.catalog = try await HBClient.products(vendorID: vendor, token: self.token) }
+    }
+
+    func add(_ product: HBProduct) async {
+        await attempt {
+            var item = try await HBClient.addItem(cart: self.cartID, productID: product.id, token: self.token)
+            if item.shownProduct == nil { item.product = product }
+            self.upsert(item)
+        }
+    }
+
+    func setQuantity(_ item: HBItem, _ quantity: Int) async {
+        guard quantity >= 1 else { return await remove(item) }
+        if let i = items.firstIndex(where: { $0.id == item.id }) {
+            items[i].quantity = quantity
+            items[i].totalPrice = items[i].unitPrice * Double(quantity)
+        }
+        await attempt { try await HBClient.setQuantity(cart: self.cartID, item: item.id, quantity: quantity, token: self.token) }
+    }
+
+    func remove(_ item: HBItem) async {
+        items.removeAll { $0.id == item.id }
+        await attempt { try await HBClient.removeItem(cart: self.cartID, item: item.id, token: self.token) }
+    }
+
+    func send(_ text: String, product: HBProduct? = nil) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || product != nil else { return }
+        let id = UUID().uuidString
+        var message: [String: Any] = [
+            "id": id, "senderId": me.id, "senderName": me.displayName,
+            "content": text.isEmpty ? "Look at this" : text,
+            "type": product == nil ? "text" : "product_share",
+            "timestamp": ISO8601DateFormatter().string(from: .now), "reactions": [Any](),
+        ]
+        if let product {
+            var meta: [String: Any] = ["productId": product.id, "productTitle": product.title, "productPrice": product.price]
+            if let img = product.images?.first { meta["productImage"] = img }
+            message["metadata"] = meta
+        }
+        socket?.send("chat_message", ["message": message, "sessionId": cartID])
+        chat.append(ChatLine(id: id, sender: me.displayName, senderID: me.id, text: message["content"] as! String,
+                             product: product, mine: true))
+    }
+
+    func leave() async {
+        close()
+        try? await HBClient.leave(cartID, token: token)
+    }
+
+    // The web party (which has split payment) opened already signed in as you.
+    var checkoutURL: URL? {
+        var c = URLComponents(url: HeyBuddy.baseURL.appending(path: "carts"), resolvingAgainstBaseURL: false)
+        c?.queryItems = [.init(name: "token", value: token), .init(name: "cart", value: cartID)]
+        return c?.url
+    }
+
+    private func attempt(_ work: () async throws -> Void) async {
+        error = nil
+        do {
+            try await work()
+        } catch is HBUnauthorized {
+            unauthorized = true
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
