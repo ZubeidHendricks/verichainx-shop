@@ -16,6 +16,17 @@ final class TogetherSession {
 
     var signedIn: Bool { token != nil }
 
+    init() {
+        #if DEBUG
+        // `-hbReset YES` starts signed out with no party, for UI tests.
+        if UserDefaults.standard.bool(forKey: "hbReset") {
+            HBTokenStore.save(nil)
+            token = nil
+            cartID = nil
+        }
+        #endif
+    }
+
     func restore() async {
         guard let token, user == nil else { return }
         do {
@@ -111,6 +122,8 @@ final class PartyModel {
     var unauthorized = false
     var catalog: [HBProduct] = []
     var catalogLoading = false
+    var checkout: HBCheckout?
+    var paying = false
 
     @ObservationIgnored private var socket: HBPartySocket?
     @ObservationIgnored private var isDemo = false
@@ -126,6 +139,9 @@ final class PartyModel {
     var activePeople: [HBParticipant] { participants.filter(\.isActive) }
     var total: Double { activeItems.reduce(0) { $0 + $1.totalPrice } }
     var currency: String? { activeItems.first?.currency }
+    var completed: Bool { cart?.status == "completed" }
+    var myShare: HBShare? { checkout?.shares?.first { $0.userId == me.id } }
+    var paidCount: Int { checkout?.shares?.filter(\.paid).count ?? 0 }
 
     func open() async {
         guard !isDemo else { return }
@@ -135,6 +151,7 @@ final class PartyModel {
             self.items = cart.items ?? []
             self.participants = cart.participants ?? []
             if self.socket == nil { self.connect(vendorID: cart.vendorId) }
+            await self.loadCheckout()
             await self.loadInvite()
         }
     }
@@ -192,8 +209,11 @@ final class PartyModel {
             let line = ChatLine(id: m["id"] as? String ?? UUID().uuidString, sender: m["senderName"] as? String ?? "Someone",
                                 senderID: m["senderId"] as? String ?? userID, text: text, product: product, mine: false)
             if !chat.contains(where: { $0.id == line.id }) { chat.append(line) }
-        case "checkout_started", "checkout_completed", "checkout_voided":
-            Task { await open() }
+        case "checkout_completed":
+            cart?.status = "completed"
+            Task { await loadCheckout() }
+        case "checkout_started", "checkout_voided", "checkout_share_paid", "checkout_share_settled", "checkout_paying":
+            Task { await loadCheckout() }
         default:
             break
         }
@@ -281,16 +301,60 @@ final class PartyModel {
                              product: product, mine: true))
     }
 
+    // MARK: Split the bill
+
+    func loadCheckout() async {
+        guard !isDemo else { return }
+        if let c = try? await HBClient.checkout(cartID, token: token) { checkout = c }
+    }
+
+    func startCheckout() async {
+        if isDemo {
+            demoSplit()
+            return
+        }
+        await attempt { self.checkout = try await HBClient.startCheckout(self.cartID, token: self.token) }
+    }
+
+    func payMyShare() async {
+        paying = true
+        defer { paying = false }
+        if isDemo {
+            demoPay(me.id)
+            return
+        }
+        await attempt {
+            try await HBClient.payShare(self.cartID, token: self.token)
+            self.checkout = try await HBClient.checkout(self.cartID, token: self.token)
+            if self.checkout?.paid == true { self.cart?.status = "completed" }
+        }
+    }
+
+    // A Shopify store: you pay the whole order at its checkout.
+    func payAtStore() async -> URL? {
+        var url: URL?
+        await attempt { url = try await HBClient.payAtStore(self.cartID, token: self.token) }
+        return url
+    }
+
+    func settle(_ share: HBShare) async {
+        await attempt { self.checkout = try await HBClient.settleShare(self.cartID, user: share.userId, token: self.token) }
+    }
+
+    func cancelCheckout() async {
+        if isDemo {
+            checkout?.shares = []
+            return
+        }
+        await attempt {
+            try await HBClient.cancelCheckout(self.cartID, token: self.token)
+            self.checkout = try await HBClient.checkout(self.cartID, token: self.token)
+        }
+    }
+
     func leave() async {
         close()
         try? await HBClient.leave(cartID, token: token)
-    }
-
-    // The web party (which has split payment) opened already signed in as you.
-    var checkoutURL: URL? {
-        var c = URLComponents(url: HeyBuddy.baseURL.appending(path: "carts"), resolvingAgainstBaseURL: false)
-        c?.queryItems = [.init(name: "token", value: token), .init(name: "cart", value: cartID)]
-        return c?.url
     }
 
     private func attempt(_ work: () async throws -> Void) async {
@@ -312,6 +376,30 @@ extension PartyModel {
         #else
         false
         #endif
+    }
+}
+
+extension PartyModel {
+    // The demo party's split, worked out here the way the server does it: equal shares, the remainder to the first.
+    fileprivate func demoSplit() {
+        let people = activePeople
+        let cents = Int((total * 100).rounded())
+        guard !people.isEmpty, cents > 0 else { return }
+        let each = cents / people.count
+        checkout = HBCheckout(mode: "demo", shares: people.enumerated().map { i, p in
+            HBShare(id: p.id, userId: p.userId ?? p.id, displayName: p.displayName,
+                    amountCents: each + (i == 0 ? cents - each * people.count : 0), currency: currency ?? "USD", status: "pending")
+        }, paid: false)
+    }
+
+    fileprivate func demoPay(_ user: String) {
+        guard var c = checkout, var shares = c.shares, let i = shares.firstIndex(where: { $0.userId == user }) else { return }
+        let s = shares[i]
+        shares[i] = HBShare(id: s.id, userId: s.userId, displayName: s.displayName, amountCents: s.amountCents, currency: s.currency, status: "paid")
+        c.shares = shares
+        c.paid = shares.allSatisfy(\.paid)
+        checkout = c
+        if c.paid == true { cart?.status = "completed" }
     }
 }
 

@@ -44,6 +44,7 @@ private struct HBSignInView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                HBLogo()
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Shop with your friends.")
                         .font(.largeTitle.weight(.bold))
@@ -114,6 +115,7 @@ private struct LobbyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                HBLogo()
                 Text("Hi \(session.user?.displayName ?? "there") 👋")
                     .font(.largeTitle.weight(.bold))
                 Card {
@@ -180,8 +182,8 @@ private struct PartyView: View {
     let session: TogetherSession
     @State private var pane = UserDefaults.standard.integer(forKey: "partyPane")
     @State private var picking = false
+    @State private var splitting = UserDefaults.standard.bool(forKey: "openSplit")
     @State private var message = ""
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(spacing: 0) {
@@ -214,6 +216,7 @@ private struct PartyView: View {
             }
         }
         .sheet(isPresented: $picking) { ProductPicker(model: model) }
+        .sheet(isPresented: $splitting) { SplitBillView(model: model) }
         .task { await model.open() }
         .onDisappear { model.close() }
         .onChange(of: model.unauthorized) { _, bad in if bad { session.signOut() } }
@@ -247,6 +250,7 @@ private struct PartyView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("PARTY CODE").font(.caption2.weight(.bold)).tracking(1).foregroundStyle(Theme.inkSoft)
                         Text(code).font(.title3.monospaced().weight(.bold)).textSelection(.enabled)
+                            .accessibilityIdentifier("partyCode")
                     }
                     Spacer()
                     ShareLink(item: "Shop with me on HeyBuddy! Open the app, tap Shop together → Join, and enter code \(code)") {
@@ -315,11 +319,12 @@ private struct PartyView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(Theme.ink)
-                    if !model.activeItems.isEmpty, let url = model.checkoutURL {
+                    if !model.activeItems.isEmpty || model.checkout?.started == true {
                         Button {
-                            openURL(url)
+                            splitting = true
                         } label: {
-                            Text("Check out").frame(maxWidth: .infinity, minHeight: 44)
+                            Label(model.completed ? "Paid" : "Split the bill", systemImage: model.completed ? "checkmark.seal.fill" : "person.3.sequence")
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Theme.ink)
@@ -500,5 +505,194 @@ private struct ProductPicker: View {
             .toolbar { Button("Done") { dismiss() } }
             .task { await model.loadCatalog() }
         }
+    }
+}
+
+// MARK: Logo
+
+// The HeyBuddy mark and name, at the top of the Shop together screens.
+struct HBLogo: View {
+    var size: CGFloat = 44
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image("HeyBuddyLogo")
+                .resizable()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+            Text("HeyBuddy")
+                .font(.system(size: size * 0.5, weight: .heavy, design: .rounded))
+                .foregroundStyle(Theme.ink)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("HeyBuddy")
+    }
+}
+
+// MARK: Split the bill
+
+// Everyone's share of the party's order. On the demo store each person pays their share here;
+// on a Shopify store one person pays the order at the store and the others pay them back.
+struct SplitBillView: View {
+    let model: PartyModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    private var shares: [HBShare] { model.checkout?.shares ?? [] }
+    private var billTotal: Double { shares.isEmpty ? model.total : shares.reduce(0) { $0 + $1.amount } }
+    private var currency: String? { shares.first?.currency.uppercased() ?? model.currency }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HBLogo(size: 32)
+                    summary
+                    if model.checkout?.started == true { people }
+                    howItWorks
+                    if let error = model.error {
+                        Text(error).font(.footnote).foregroundStyle(Theme.fail)
+                    }
+                }
+                .padding()
+            }
+            .background(Theme.vellum)
+            .navigationTitle("Split the bill")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .safeAreaInset(edge: .bottom) { actions }
+            .animation(.easeOut(duration: 0.25), value: model.checkout)
+        }
+        .task {
+            await model.loadCheckout()
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "autoSplit"), model.checkout?.started != true { await model.startCheckout() }
+            #endif
+        }
+    }
+
+    private var summary: some View {
+        Card {
+            Text(model.cart?.sessionName ?? "Party").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.inkSoft)
+            HStack(alignment: .firstTextBaseline) {
+                Text(HBMoney.format(billTotal, currency)).font(.largeTitle.weight(.bold)).monospacedDigit()
+                Spacer()
+                Text("\(model.activeItems.count) item\(model.activeItems.count == 1 ? "" : "s")").foregroundStyle(Theme.inkSoft)
+            }
+            if model.checkout?.started == true {
+                ProgressView(value: Double(model.paidCount), total: Double(max(shares.count, 1)))
+                    .tint(Theme.pass)
+                Text(model.completed ? (model.checkout?.atStore == true ? "Order paid and everyone's settled up 🎉" : "Everyone has paid 🎉")
+                                     : "\(model.paidCount) of \(shares.count) paid")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(model.completed ? Theme.pass : Theme.inkSoft)
+            } else {
+                Text("Split \(model.activePeople.count) ways: \(HBMoney.format(billTotal / Double(max(model.activePeople.count, 1)), currency)) each")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.inkSoft)
+            }
+        }
+    }
+
+    // Says plainly how money moves, since HeyBuddy itself takes no payment.
+    private var howItWorks: some View {
+        Group {
+            if model.checkout?.atStore == true {
+                Label("One of you pays the whole order at the store's own checkout. Everyone else pays that person back their share, and HeyBuddy keeps track of who's settled up.",
+                      systemImage: "storefront")
+            } else {
+                Label("This is HeyBuddy's demo store, so no money changes hands. Each person marks their share as paid, to show how splitting works.",
+                      systemImage: "info.circle")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(Theme.inkSoft)
+    }
+
+    private var people: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Who's paid").font(.headline)
+            ForEach(shares) { share in
+                HStack(spacing: 12) {
+                    Text(String(share.displayName.prefix(1)).uppercased())
+                        .font(.subheadline.weight(.bold))
+                        .frame(width: 36, height: 36)
+                        .background(share.paid ? Theme.pass : Theme.ink, in: Circle())
+                        .foregroundStyle(Theme.sheet)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(share.userId == model.me.id ? "You" : share.displayName).font(.body.weight(.semibold))
+                        Text(share.paid ? (share.status == "settled" ? "Paid back" : "Paid") : (model.checkout?.atStore == true ? "Owes their share" : "Not paid yet"))
+                            .font(.caption)
+                            .foregroundStyle(share.paid ? Theme.pass : Theme.inkSoft)
+                    }
+                    Spacer()
+                    Text(HBMoney.format(share.amount, share.currency.uppercased())).monospacedDigit()
+                    if model.checkout?.atStore == true, model.checkout?.payerId == model.me.id, !share.paid, share.userId != model.me.id {
+                        Button("Paid me") { Task { await model.settle(share) } }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                    Image(systemName: share.paid ? "checkmark.circle.fill" : "clock")
+                        .foregroundStyle(share.paid ? Theme.pass : Theme.muted)
+                }
+                .padding(12)
+                .background(Theme.sheet, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.rule))
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        VStack(spacing: 8) {
+            if model.completed {
+                Label("All paid", systemImage: "checkmark.seal.fill")
+                    .font(.headline)
+                    .foregroundStyle(Theme.pass)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            } else if model.checkout?.started != true {
+                Button {
+                    Task { await model.startCheckout() }
+                } label: {
+                    Text("Split it \(model.activePeople.count) ways").frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.ink)
+            } else if model.checkout?.atStore == true {
+                Button {
+                    Task { if let url = await model.payAtStore() { openURL(url) } }
+                } label: {
+                    Text("I'll pay the store, friends pay me back").frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.ink)
+            } else if let mine = model.myShare, !mine.paid {
+                Button {
+                    Task { await model.payMyShare() }
+                } label: {
+                    HStack {
+                        if model.paying { ProgressView().tint(Theme.sheet) }
+                        Text("Mark my share paid, \(HBMoney.format(mine.amount, mine.currency.uppercased()))")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.ink)
+                .disabled(model.paying)
+                if model.paidCount == 0 {
+                    Button("Keep shopping") { Task { await model.cancelCheckout() } }
+                        .font(.footnote)
+                }
+            } else {
+                Text("Your share is marked paid. Waiting for \(shares.count - model.paidCount) more.")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.inkSoft)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+        }
+        .buttonBorderShape(.capsule)
+        .padding()
+        .background(.bar)
     }
 }

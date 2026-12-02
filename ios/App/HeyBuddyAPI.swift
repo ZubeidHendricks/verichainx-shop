@@ -70,6 +70,31 @@ struct HBParticipant: Codable, Identifiable, Equatable {
     var isActive: Bool { status == nil || status == "active" }
 }
 
+// One person's part of the bill.
+struct HBShare: Codable, Identifiable, Equatable {
+    let id: String
+    let userId: String
+    let displayName: String
+    let amountCents: Int
+    let currency: String
+    let status: String
+
+    var paid: Bool { status == "paid" || status == "settled" }
+    var amount: Double { Double(amountCents) / 100 }
+}
+
+// The party's checkout: "demo" splits it and everyone pays their share in the app;
+// "shopify" has one person pay at the store and the others pay them back.
+struct HBCheckout: Codable, Equatable {
+    var mode: String
+    var shares: [HBShare]?
+    var payerId: String?
+    var paid: Bool?
+
+    var started: Bool { !(shares ?? []).isEmpty }
+    var atStore: Bool { mode == "shopify" }
+}
+
 struct HBCart: Codable {
     let id: String
     let vendorId: String
@@ -256,6 +281,37 @@ enum HBClient {
 
     static func removeItem(cart: String, item: String, token: String) async throws {
         let _: EmptyData? = try await call("DELETE", "shared-carts/\(cart)/items/\(item)", token: token, as: EmptyData?.self)
+    }
+
+    // MARK: Split the bill (shared-carts/:id/checkout)
+
+    static func checkout(_ cart: String, token: String) async throws -> HBCheckout {
+        try await call("GET", "shared-carts/\(cart)/checkout", token: token)
+    }
+
+    static func startCheckout(_ cart: String, token: String) async throws -> HBCheckout {
+        try await call("POST", "shared-carts/\(cart)/checkout/start", token: token)
+    }
+
+    // Demo store: marks your share paid. A Shopify store is paid at its own checkout instead.
+    static func payShare(_ cart: String, token: String) async throws {
+        let _: EmptyData? = try await call("POST", "shared-carts/\(cart)/checkout/confirm", token: token, as: EmptyData?.self)
+    }
+
+    static func cancelCheckout(_ cart: String, token: String) async throws {
+        let _: EmptyData? = try await call("POST", "shared-carts/\(cart)/checkout/cancel", token: token, as: EmptyData?.self)
+    }
+
+    private struct StoreCheckout: Decodable { let checkoutUrl: String }
+
+    // Shopify store: you pay the whole order at the store, and friends pay you back their share.
+    static func payAtStore(_ cart: String, token: String) async throws -> URL? {
+        let r: StoreCheckout = try await call("POST", "shared-carts/\(cart)/checkout/pay", token: token)
+        return URL(string: r.checkoutUrl)
+    }
+
+    static func settleShare(_ cart: String, user: String, token: String) async throws -> HBCheckout {
+        try await call("POST", "shared-carts/\(cart)/checkout/shares/\(user)/settle", token: token)
     }
 
     // Anything we don't need to read back.
