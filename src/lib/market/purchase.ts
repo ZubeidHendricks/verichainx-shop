@@ -28,7 +28,7 @@ export function parseAccount(account: unknown) {
   }
 }
 
-export async function checkOfferPurchasable(offer: Offer) {
+export async function checkOfferPurchasable(offer: Offer, fetchAsset = (a: string) => getAssetInfo(a, { fresh: true })) {
   const envelope = offer.envelope as Envelope<OfferBody>;
   const check = verifySolanaEnvelope(envelope);
   if (!check.ok) throw new PurchaseError(check.reason === "expired" ? "This offer has expired. Ask for a fresh one." : `Offer envelope invalid: ${check.reason}`, 410);
@@ -41,7 +41,7 @@ export async function checkOfferPurchasable(offer: Offer) {
   if (offer.kind === "primary" && item.status !== "listed") throw new PurchaseError("This item is not listed", 409);
 
   // Ownership is re-read right before signing (§15).
-  const asset = await getAssetInfo(offer.asset, { fresh: true });
+  const asset = await fetchAsset(offer.asset);
   if (!asset) throw new PurchaseError("Asset not found on chain", 404);
   const merchant = offer.merchantId
     ? await db().query.merchants.findFirst({ where: eq(schema.merchants.id, offer.merchantId) })
@@ -147,7 +147,8 @@ async function appendEvent(orderId: string, ev: OrderEvent, set: Partial<Order> 
 // marks the order paid. Idempotent; safe to call from polling.
 export async function confirmOrder(orderId: string): Promise<Order | undefined> {
   const order = await db().query.orders.findFirst({ where: eq(schema.orders.id, orderId) });
-  if (!order || order.status !== "pending") return order;
+  // Card orders are settled by the Stripe webhook (cards.ts), not by finding a Solana transaction.
+  if (!order || order.status !== "pending" || order.payment === "card") return order;
   const sigs = await connection().getSignaturesForAddress(new PublicKey(order.reference), { limit: 5 }, "confirmed");
   const landed = sigs.find((s) => !s.err);
   if (!landed) {

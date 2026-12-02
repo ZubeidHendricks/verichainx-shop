@@ -47,6 +47,10 @@ const schema = z.object({
   VCX_PEERS: z.string().default(""),
   SHOPIFY_API_KEY: z.string().optional(),
   SHOPIFY_API_SECRET: z.string().optional(),
+  // Card payments (Stripe Connect). Unset: card payment is offered nowhere.
+  STRIPE_SECRET_KEY: z.string().optional(),
+  STRIPE_PUBLISHABLE_KEY: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   MAIL_FROM: z.string().default("VeriChainX <onboarding@resend.dev>"),
 });

@@ -149,9 +149,12 @@ struct ShopItem: Identifiable, Hashable {
     // Where "Buy" goes: the maker's pay page (USDC, ownership NFT) or the store's checkout.
     let buyURL: URL?
     let pageURL: URL?
+    // A maker's signed offer, which can also be paid by card when the maker takes cards.
+    var offerID: String?
 
     init(_ o: MakerOffer) {
         id = "maker:\(o.offer.offer_id)"
+        offerID = o.offer.offer_id
         source = .maker
         title = o.offer.title
         seller = o.offer.seller.name

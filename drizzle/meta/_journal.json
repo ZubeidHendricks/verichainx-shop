@@ -43,6 +43,13 @@
       "when": 1793648262359,
       "tag": "0005_holders",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796240178192,
+      "tag": "0006_card_payments",
+      "breakpoints": true
     }
   ]
 }

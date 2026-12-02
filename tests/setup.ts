@@ -10,3 +10,7 @@ if (!process.env.TEST_USE_AI) {
 }
 process.env.SHOPIFY_API_KEY ||= "test-key";
 process.env.SHOPIFY_API_SECRET ||= "test-shopify-secret";
+// Card payments are tested against a stand-in for Stripe; these only switch the feature on.
+process.env.STRIPE_SECRET_KEY ||= "sk_test_placeholder";
+process.env.STRIPE_PUBLISHABLE_KEY ||= "pk_test_placeholder";
+process.env.STRIPE_WEBHOOK_SECRET ||= "whsec_placeholder";

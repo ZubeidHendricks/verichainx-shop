@@ -39,6 +39,10 @@ packages:
   ShopifyCheckoutSheetKit:
     url: https://github.com/Shopify/checkout-sheet-kit-swift
     from: 3.9.3
+  # Stripe's payment sheet, for paying makers' items by card.
+  Stripe:
+    url: https://github.com/stripe/stripe-ios-spm
+    from: 27.0.0
 targets:
   VeriChainX:
     type: application
@@ -56,6 +60,10 @@ targets:
         VCXBaseURL: $(VCX_BASE_URL)
         HBBaseURL: $(HB_BASE_URL)
         UILaunchScreen: {}
+        # Stripe returns here after a bank's card check (3-D Secure).
+        CFBundleURLTypes:
+          - CFBundleURLName: com.verichainx.app
+            CFBundleURLSchemes: [heybuddy]
         # Lets a debug build reach a dev server on this Mac (localhost); doesn't relax HTTPS anywhere else.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
@@ -66,6 +74,8 @@ targets:
         embed: true
       - package: ShopifyCheckoutSheetKit
         product: ShopifyCheckoutSheetKit
+      - package: Stripe
+        product: StripePaymentSheet
   VeriChainXShare:
     type: app-extension
     platform: iOS

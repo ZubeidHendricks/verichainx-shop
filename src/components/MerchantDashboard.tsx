@@ -43,6 +43,7 @@ export function MerchantDashboard() {
     <div className="grid gap-10">
       <Header me={me} onChange={refresh} />
       <DomainCard me={me} onChange={refresh} />
+      <CardPayments />
       {me.merchant.shopify_shop && <Certified />}
       <RegisterItem onDone={refresh} />
       <Items me={me} onChange={refresh} />
@@ -150,6 +151,49 @@ function Header({ me, onChange }: { me: Me; onChange: () => void }) {
             ? "VeriChainX holds your items and sales for you: agents pay in USDC, a digital dollar, and it's kept in your store account. Add a wallet of your own under crypto settings if you want payouts sent to it."
             : "Sales are paid in USDC to your own wallet. Your items stay in your store account until they sell, so agents can complete sales without your keys."}
       </p>
+    </section>
+  );
+}
+
+// Card payments: the maker connects a Stripe account; buyers' card payments go straight to it.
+function CardPayments() {
+  type Status = { configured: boolean; connected: boolean; charges_enabled: boolean; details_submitted?: boolean };
+  const [st, setSt] = useState<Status | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => {
+    api<Status>("/api/merchants/stripe").then(setSt).catch(() => setSt(null));
+  }, []);
+  if (!st?.configured) return null;
+  const connect = async () => {
+    setNote("Opening Stripe…");
+    try {
+      const { url } = await api<{ url: string }>("/api/merchants/stripe", { json: {} });
+      window.location.href = url;
+    } catch (err) {
+      setNote((err as Error).message);
+    }
+  };
+  return (
+    <section className="sheet grid gap-3 p-5" aria-labelledby="cards-h">
+      <h2 id="cards-h" className="display text-2xl">Card payments</h2>
+      {st.charges_enabled ? (
+        <p className="text-[var(--ink-soft)]">
+          Buyers can pay for your items by card. Stripe pays the price, less the VeriChainX fee, into your Stripe account, and the
+          item&apos;s ownership record moves to the buyer when the payment clears.
+        </p>
+      ) : (
+        <>
+          <p className="text-[var(--ink-soft)]">
+            {st.connected
+              ? "Stripe needs a few more details before buyers can pay you by card."
+              : "Let buyers pay by card. Connect a Stripe account and card payments go straight to it, less the VeriChainX fee. USDC payments keep working as they do now."}
+          </p>
+          <button className="btn btn-primary w-fit" onClick={connect}>
+            {st.connected ? "Finish setting up Stripe" : "Connect Stripe"}
+          </button>
+        </>
+      )}
+      {note && <p role="status" className="text-sm text-[var(--ink-soft)]">{note}</p>}
     </section>
   );
 }

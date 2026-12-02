@@ -56,7 +56,7 @@ enum API {
 
     private struct ErrorBody: Decodable { let error: String }
 
-    private static func send<T: Decodable>(_ req: URLRequest) async throws -> T {
+    static func send<T: Decodable>(_ req: URLRequest) async throws -> T {
         let data: Data
         let response: URLResponse
         do {

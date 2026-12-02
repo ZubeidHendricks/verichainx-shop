@@ -1,3 +1,4 @@
+import StripePaymentSheet
 import SwiftUI
 
 @main
@@ -13,6 +14,8 @@ struct VeriChainXApp: App {
                 Tab("Scam check", systemImage: "checkmark.shield", value: "check") { CheckView() }
             }
             .tint(Theme.ink)
+            // A bank's card check (3-D Secure) in another app comes back here to finish the payment.
+            .onOpenURL { url in _ = StripeAPI.handleURLCallback(with: url) }
         }
     }
 }

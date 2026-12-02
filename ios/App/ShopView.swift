@@ -288,6 +288,8 @@ struct ItemDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var checkout: CheckoutLink?
     @State private var orderPlaced = false
+    @State private var cardQuote: CardQuote?
+    @State private var paying: CardCheckout?
 
     var body: some View {
         NavigationStack {
@@ -330,6 +332,20 @@ struct ItemDetailView: View {
                             .padding(.vertical, 4)
                         }
                     }
+                    if item.recommendation != .avoid, let quote = cardQuote, quote.available, let offerID = item.offerID {
+                        Button {
+                            paying = CardCheckout(offerID: offerID, title: item.title)
+                        } label: {
+                            Label("Pay by card · \(CardMoney.format(quote.amount_cents, quote.currency))", systemImage: "creditcard")
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .tint(Theme.ink)
+                        Text("Card payments go straight to the maker through Stripe. The item's ownership record is kept for your email.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.inkSoft)
+                    }
                     if item.recommendation != .avoid, let buy = item.buyURL {
                         Button {
                             // Store items are paid at the store's own checkout, shown here in the app.
@@ -358,6 +374,10 @@ struct ItemDetailView: View {
             .background(Theme.vellum)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+            .task {
+                if item.source == .maker, let id = item.offerID { cardQuote = try? await API.cardQuote(offerID: id) }
+            }
+            .sheet(item: $paying) { CardCheckoutView(model: $0) }
             .sheet(item: $checkout) { link in
                 StoreCheckoutView(link: link, onComplete: { _ in orderPlaced = true }) { checkout = nil }
             }

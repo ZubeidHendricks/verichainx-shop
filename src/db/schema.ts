@@ -3,6 +3,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   index,
   integer,
   jsonb,
@@ -70,6 +71,9 @@ export const merchants = pgTable("merchants", {
   ownerWallet: text("owner_wallet").unique(),
   // Sellers who sign in by email instead of a wallet. Only the hash of the address is kept.
   ownerEmailHash: text("owner_email_hash").unique(),
+  // Stripe Connect account card payments are paid out to, and whether Stripe lets it take charges yet.
+  stripeAccountId: text("stripe_account_id").unique(),
+  stripeChargesEnabled: boolean("stripe_charges_enabled").notNull().default(false),
   createdAt: createdAt(),
 });
 
@@ -188,6 +192,10 @@ export const orders = pgTable("orders", {
   txSig: text("tx_sig").unique(),
   status: orderStatus("status").notNull().default("pending"),
   events: jsonb("events").$type<OrderEvent[]>().notNull().default([]),
+  // "card" orders are paid through Stripe; the NFT goes to the wallet held for the buyer's email.
+  payment: text("payment").notNull().default("usdc"),
+  stripePaymentIntent: text("stripe_payment_intent").unique(),
+  buyerEmailHash: text("buyer_email_hash"),
   createdAt: createdAt(),
 });
 
