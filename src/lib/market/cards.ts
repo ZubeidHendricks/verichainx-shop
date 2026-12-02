@@ -8,18 +8,19 @@
 //
 // A payment that can't be fulfilled (the item sold meanwhile, the NFT moved) is refunded in full.
 import { Keypair, PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import Stripe from "stripe";
 import { z } from "zod";
 
 import { db, schema } from "@/db";
-import { canonicalJson, sha256Hex } from "../canonical";
+import { canonicalJson, memoText, sha256Hex } from "../canonical";
 import { appUrl, env, feePayer, settlementKey } from "../env";
 import { HttpError } from "../http";
 import { sendMail } from "../mail";
 import { feeFor, formatUsdc } from "../money";
-import { getAssetInfo, type AssetInfo } from "../solana/assets";
+import { getAssetInfo, transferInstruction, type AssetInfo } from "../solana/assets";
+import { memoInstruction } from "../solana/memo";
 import { claimInstructions, sendAsService } from "../solana/settlement";
 import { emailHash } from "./claims";
 import { holderFor, holderKeypair } from "./holders";
@@ -34,7 +35,7 @@ export type StripeLike = {
     create: (p: Stripe.PaymentIntentCreateParams, o?: Stripe.RequestOptions) => Promise<Pick<Stripe.PaymentIntent, "id" | "client_secret">>;
     retrieve: (id: string) => Promise<Pick<Stripe.PaymentIntent, "id" | "client_secret" | "status">>;
   };
-  refunds: { create: (p: Stripe.RefundCreateParams) => Promise<{ id: string }> };
+  refunds: { create: (p: Stripe.RefundCreateParams, o?: Stripe.RequestOptions) => Promise<{ id: string }> };
   accounts: {
     create: (p: Stripe.AccountCreateParams) => Promise<Pick<Stripe.Account, "id">>;
     retrieve: (id: string) => Promise<Pick<Stripe.Account, "id" | "charges_enabled" | "details_submitted">>;
@@ -257,6 +258,127 @@ export async function mailCardReceipt(order: Order, email: string) {
       `Order: ${appUrl(`/orders/${order.id}`)}`,
     ].join("\n"),
   );
+}
+
+// MARK: Refunds after a sale
+
+// A completed card sale can be given back. The money goes back to the buyer (the maker's part is taken
+// back from their Stripe account, and the VeriChainX fee is returned too), and the ownership record
+// goes back to the maker's vault, so the two never disagree. That's only possible while VeriChainX still
+// holds the record for the buyer; once they've moved it to their own wallet, it can't be taken back.
+
+const SOLD = ["paid", "shipped", "delivered"] as const;
+
+// Where the item's ownership record is now, for a card order.
+async function recordFor(order: Order, deps: CardDeps) {
+  const item = await db().query.items.findFirst({ where: eq(schema.items.asset, order.asset) });
+  const holder = await db().query.holders.findFirst({ where: eq(schema.holders.wallet, order.buyerWallet) });
+  const asset = await (deps.asset ?? fresh)(order.asset);
+  return { item, holder, asset, held: Boolean(holder && asset?.owner === holder.wallet) };
+}
+
+// Moves the record from the buyer's held wallet back to the maker's vault. Safe to repeat.
+async function returnToMaker(order: Order, deps: CardDeps) {
+  const offer = await getOffer(order.offerId);
+  const merchant = offer?.merchantId ? await db().query.merchants.findFirst({ where: eq(schema.merchants.id, offer.merchantId) }) : null;
+  if (!merchant) throw new HttpError("The maker of this item is gone", 404);
+  const { item, holder, asset, held } = await recordFor(order, deps);
+  if (asset?.owner === merchant.vaultWallet) {
+    if (item) await db().update(schema.items).set({ heldFor: null, status: "delisted" }).where(eq(schema.items.id, item.id));
+    return { sig: null };
+  }
+  if (!held || !holder || !asset || !item) throw new HttpError("The buyer has moved the ownership record to their own wallet, so it can't be returned", 409);
+  const kp = holderKeypair(holder);
+  const ixs = [
+    transferInstruction({ asset, authority: kp.publicKey, payer: feePayer().publicKey, newOwner: new PublicKey(merchant.vaultWallet) }),
+    memoInstruction(memoText({ t: "order", o: order.id, asset: order.asset, s: "refunded", h: sha256Hex(canonicalJson({ order: order.id, to: merchant.vaultWallet })) })),
+  ];
+  const sig = await (deps.send ?? send)(ixs, [kp]);
+  // Back with the maker, unlisted: they list it again when they want to.
+  await db().update(schema.items).set({ heldFor: null, status: "delisted" }).where(eq(schema.items.id, item.id));
+  await db().update(schema.orders).set({ events: appendEvent({ s: "returned-nft", sig }) }).where(eq(schema.orders.id, order.id));
+  return { sig };
+}
+
+// Returns the record, and if that fails says so on the order instead of failing the refund (the money
+// has already gone back). Trying the refund again retries just the return.
+async function returnRecorded(order: Order, deps: CardDeps) {
+  try {
+    return { returned: true, ...(await returnToMaker(order, deps)) };
+  } catch (err) {
+    const why = (err as Error).message;
+    await db().update(schema.orders).set({ events: appendEvent({ s: "return-failed", note: why }) }).where(eq(schema.orders.id, order.id));
+    return { returned: false, problem: why };
+  }
+}
+
+// The maker refunds a card sale from their dashboard. A shipped order needs `returned`: the maker
+// confirming the item came back.
+export async function refundCardOrder(merchantId: string, orderId: string, opts: { returned?: boolean; reason?: string } = {}, deps: CardDeps = {}) {
+  const order = await db().query.orders.findFirst({ where: eq(schema.orders.id, orderId) });
+  const offer = order && (await getOffer(order.offerId));
+  if (!order || offer?.merchantId !== merchantId) throw new HttpError("Order not found", 404);
+  if (order.payment !== "card") throw new HttpError("Only card orders can be refunded here; USDC payments settle on chain", 409);
+
+  // Already refunded: only the record's return may be left to do.
+  if (order.status === "refunded") {
+    const { item } = await recordFor(order, deps);
+    if (!item?.heldFor) throw new HttpError("This order has already been refunded", 409);
+    return { refunded: true, ...(await returnRecorded(order, deps)) };
+  }
+  if (!SOLD.includes(order.status as (typeof SOLD)[number])) throw new HttpError(`A ${order.status} order can't be refunded`, 409);
+  if (order.status !== "paid" && !opts.returned) throw new HttpError("This order has shipped. Refund it once the item is back with you", 409);
+  // Refuse before any money moves if the record can't come back.
+  const { held, asset } = await recordFor(order, deps);
+  if (!held) {
+    const offerMerchant = await db().query.merchants.findFirst({ where: eq(schema.merchants.id, merchantId) });
+    if (asset?.owner !== offerMerchant?.vaultWallet) {
+      throw new HttpError("The buyer has moved the ownership record to their own wallet, so it can't be returned. If you still want to give the money back, refund it in your Stripe Dashboard", 409);
+    }
+  }
+
+  // Take the order so the refund happens once, then refund through Stripe.
+  const [taken] = await db()
+    .update(schema.orders)
+    .set({ status: "refunded" })
+    .where(and(eq(schema.orders.id, order.id), eq(schema.orders.status, order.status)))
+    .returning();
+  if (!taken) throw new HttpError("This order just changed; reload and try again", 409);
+  let r: { id: string };
+  try {
+    r = await (deps.stripe ?? stripe()).refunds.create(
+      { payment_intent: order.stripePaymentIntent!, reverse_transfer: true, refund_application_fee: true, reason: "requested_by_customer", metadata: { order_id: order.id, by: "maker" } },
+      { idempotencyKey: `refund-${order.id}` },
+    );
+  } catch (err) {
+    await db().update(schema.orders).set({ status: order.status }).where(eq(schema.orders.id, order.id));
+    throw new HttpError(`Stripe didn't refund it: ${(err as Error).message}`, 502);
+  }
+  const note = `Refunded by the maker${opts.reason ? `: ${opts.reason}` : ""} (refund ${r.id})`;
+  await db().update(schema.orders).set({ events: appendEvent({ s: "refunded", note }) }).where(eq(schema.orders.id, order.id));
+  return { refunded: true, ...(await returnRecorded(taken, deps)) };
+}
+
+// Stripe says a charge was refunded. Refunds made here are already recorded; one made in the Stripe
+// Dashboard is applied the same way, so the ownership record follows the money.
+export async function chargeRefunded(charge: Pick<Stripe.Charge, "payment_intent" | "refunded" | "amount_refunded" | "currency">, deps: CardDeps = {}) {
+  const pi = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
+  if (!pi) return { outcome: "ignored" as const };
+  const order = await db().query.orders.findFirst({ where: eq(schema.orders.stripePaymentIntent, pi) });
+  if (!order) return { outcome: "ignored" as const };
+  if (!charge.refunded) {
+    // A partial refund (a discount, say) leaves the sale standing.
+    const note = `Partly refunded in Stripe: ${(charge.amount_refunded / 100).toFixed(2)} ${charge.currency.toUpperCase()}`;
+    await db().update(schema.orders).set({ events: appendEvent({ s: "partial-refund", note }) }).where(eq(schema.orders.id, order.id));
+    return { outcome: "partial" as const };
+  }
+  const [taken] = await db()
+    .update(schema.orders)
+    .set({ status: "refunded", events: appendEvent({ s: "refunded", note: "Refunded in full from the Stripe Dashboard" }) })
+    .where(and(eq(schema.orders.id, order.id), inArray(schema.orders.status, [...SOLD])))
+    .returning();
+  if (!taken) return { outcome: "already" as const };
+  return { outcome: "refunded" as const, ...(await returnRecorded(taken, deps)) };
 }
 
 // MARK: Makers connecting Stripe

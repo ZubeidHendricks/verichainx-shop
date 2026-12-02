@@ -25,7 +25,7 @@ type Me = {
     shopify_shop: string | null;
   };
   items: { id: string; title: string; asset: string | null; status: string; price_units: string; photo: string; marks: number }[];
-  orders: { id: string; status: string; amountUsdc: string; asset: string; buyerWallet: string; createdAt: string }[];
+  orders: { id: string; status: string; payment: string; amountUsdc: string; asset: string; buyerWallet: string; createdAt: string }[];
 };
 
 const STATUS_LABEL: Record<string, string> = { draft: "Not listed", listed: "Listed", sold: "Sold", delisted: "Not listed" };
@@ -373,23 +373,82 @@ function Orders({ me, onChange }: { me: Me; onChange: () => void }) {
         {me.orders.map((o) => (
           <li key={o.id} className="sheet flex flex-wrap items-center justify-between gap-3 p-3">
             <span>
-              <Link className="link" href={`/orders/${o.id}`}>Order {o.id.slice(0, 8)}</Link> · {formatUsdc(o.amountUsdc)} · {o.status}
+              <Link className="link" href={`/orders/${o.id}`}>Order {o.id.slice(0, 8)}</Link> · {o.payment === "card" ? `$${formatUsdc(o.amountUsdc)} by card` : formatUsdc(o.amountUsdc)} · {o.status}
             </span>
-            {(o.status === "paid" || o.status === "shipped") && (
-              <button
-                className="btn btn-ghost"
-                onClick={async () => {
-                  await api(`/api/orders/${o.id}/advance`, { json: { status: o.status === "paid" ? "shipped" : "delivered" } });
-                  onChange();
-                }}
-              >
-                Mark {o.status === "paid" ? "shipped" : "delivered"}
-              </button>
-            )}
+            <span className="flex flex-wrap gap-2">
+              {(o.status === "paid" || o.status === "shipped") && (
+                <button
+                  className="btn btn-ghost"
+                  onClick={async () => {
+                    await api(`/api/orders/${o.id}/advance`, { json: { status: o.status === "paid" ? "shipped" : "delivered" } });
+                    onChange();
+                  }}
+                >
+                  Mark {o.status === "paid" ? "shipped" : "delivered"}
+                </button>
+              )}
+              {o.payment === "card" && o.status !== "refunded" && <RefundButton order={o} onDone={onChange} />}
+            </span>
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+// Refunding a card sale: the buyer's money back (from the maker's Stripe balance) and the ownership
+// record back to the maker. After shipping, only once the item is back.
+function RefundButton({ order, onDone }: { order: Me["orders"][number]; onDone: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [returned, setReturned] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const shipped = order.status !== "paid";
+  if (!asking) {
+    return (
+      <button className="btn btn-ghost" onClick={() => setAsking(true)}>
+        Refund
+      </button>
+    );
+  }
+  return (
+    <div className="grid w-full gap-2 rounded-md bg-[var(--vellum)] p-3 text-sm">
+      <p>
+        Refund ${formatUsdc(order.amountUsdc)} to the buyer&apos;s card? It comes out of your Stripe balance, and the item&apos;s ownership record comes
+        back to you, unlisted. This can&apos;t be undone.
+      </p>
+      {shipped && (
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={returned} onChange={(e) => setReturned(e.target.checked)} />
+          The item is back with me
+        </label>
+      )}
+      <div className="flex gap-2">
+        <button
+          className="btn btn-primary"
+          disabled={busy || (shipped && !returned)}
+          onClick={async () => {
+            setBusy(true);
+            setNote(null);
+            try {
+              const r = await api<{ returned: boolean; problem?: string }>(`/api/orders/${order.id}/refund`, { json: { returned } });
+              setNote(r.returned ? "Refunded. The ownership record is back with you." : `Refunded, but the record didn't come back yet: ${r.problem}`);
+              onDone();
+            } catch (err) {
+              setNote((err as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {busy ? "Refunding…" : "Refund in full"}
+        </button>
+        <button className="btn btn-ghost" onClick={() => setAsking(false)} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+      {note && <p role="status">{note}</p>}
+    </div>
   );
 }
 

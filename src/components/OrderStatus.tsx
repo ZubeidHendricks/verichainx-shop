@@ -8,7 +8,7 @@ import { formatUsdc } from "@/lib/money";
 
 type Order = {
   id: string;
-  status: "pending" | "paid" | "shipped" | "delivered" | "failed";
+  status: "pending" | "paid" | "shipped" | "delivered" | "failed" | "refunded";
   payment: "usdc" | "card";
   buyerWallet: string;
   sellerWallet: string;
@@ -73,7 +73,12 @@ export function OrderStatus({ id }: { id: string }) {
           </p>
         </div>
 
-        {order.status === "failed" && refunded ? (
+        {order.status === "refunded" ? (
+          <p className="sheet p-4">
+            Refunded in full: {refunded?.note?.replace(/ [(]refund re_[A-Za-z0-9]+[)]$/, "") ?? "the sale was given back"}. Refunds reach your card in 5–10 business
+            days, and the item&apos;s ownership record has gone back to the maker.
+          </p>
+        ) : order.status === "failed" && refunded ? (
           <p className="sheet p-4 text-[var(--fail)]">
             Refunded in full. {refunded.note?.replace(/ \(refund re_\w+\)$/, "")} Refunds reach your card in 5–10 business days.
           </p>
@@ -112,7 +117,7 @@ export function OrderStatus({ id }: { id: string }) {
           </ol>
         )}
 
-        {order.status !== "pending" && order.status !== "failed" && (
+        {order.status !== "pending" && order.status !== "failed" && order.status !== "refunded" && (
           <p>
             {card ? (
               <>

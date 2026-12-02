@@ -2,7 +2,7 @@ import type Stripe from "stripe";
 
 import { db, schema } from "@/db";
 import { env } from "@/lib/env";
-import { fulfillCardPayment, stripe, syncConnectedAccount } from "@/lib/market/cards";
+import { chargeRefunded, fulfillCardPayment, stripe, syncConnectedAccount } from "@/lib/market/cards";
 import { eq, sql } from "drizzle-orm";
 
 // Stripe's events. Only signed events are believed; the signature covers the raw body.
@@ -30,6 +30,9 @@ export async function POST(req: Request) {
         .where(eq(schema.orders.stripePaymentIntent, pi.id));
       break;
     }
+    case "charge.refunded":
+      await chargeRefunded(event.data.object);
+      break;
     case "charge.dispute.created": {
       // The buyer disputed the charge with their bank. Recorded on the order for follow-up.
       const dispute = event.data.object;

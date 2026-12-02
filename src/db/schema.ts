@@ -23,6 +23,8 @@ export const orderStatus = pgEnum("order_status", [
   "shipped",
   "delivered",
   "failed",
+  // A completed sale given back: the money refunded and the ownership record returned to the maker.
+  "refunded",
 ]);
 export const offerKind = pgEnum("offer_kind", ["primary", "resale"]);
 

@@ -4,7 +4,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { closeDb, db, schema } from "@/db";
 import { settlementKey } from "@/lib/env";
-import { cardQuote, fulfillCardPayment, startCardPayment, usdcToCents, type CardDeps, type StripeLike } from "@/lib/market/cards";
+import { cardQuote, chargeRefunded, fulfillCardPayment, refundCardOrder, startCardPayment, usdcToCents, type CardDeps, type StripeLike } from "@/lib/market/cards";
 import { emailHash } from "@/lib/market/claims";
 import { createMerchant } from "@/lib/market/merchants";
 import { createOffer } from "@/lib/market/offers";
@@ -20,7 +20,7 @@ afterAll(async () => {
 const uniq = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 function fakeStripe() {
-  const calls = { intents: [] as { params: Record<string, unknown>; key?: string }[], refunds: [] as Record<string, unknown>[] };
+  const calls = { intents: [] as { params: Record<string, unknown>; key?: string }[], refunds: [] as Record<string, unknown>[], refundKeys: [] as (string | undefined)[] };
   let n = 0;
   const prefix = `pi_${uniq().replace(/-/g, "")}`;
   const pi = (i: number) => `${prefix}_${i}`;
@@ -33,7 +33,13 @@ function fakeStripe() {
       },
       retrieve: async (id) => ({ id, client_secret: `${id}_secret`, status: "requires_payment_method" as const }),
     },
-    refunds: { create: async (p) => (calls.refunds.push(p as unknown as Record<string, unknown>), { id: `re_${calls.refunds.length}` }) },
+    refunds: {
+      create: async (p, o) => {
+        calls.refunds.push(p as unknown as Record<string, unknown>);
+        calls.refundKeys.push(o?.idempotencyKey);
+        return { id: `re_${calls.refunds.length}` };
+      },
+    },
     accounts: {
       create: async () => ({ id: "acct_test" }),
       retrieve: async (id) => ({ id, charges_enabled: true, details_submitted: true }),
@@ -156,5 +162,104 @@ describe("card payments", () => {
     const s = fakeStripe();
     await startCardPayment(offer.id, `buyer-${uniq()}@example.com`, { stripe: s.stripe, asset: async () => info });
     expect((await fulfillCardPayment({ ...succeeded(s.pi(1), 4250), status: "processing" }, { stripe: s.stripe })).outcome).toBe("ignored");
+  });
+});
+
+// A completed card sale: the record sits in the wallet held for the buyer. `where` tracks where the
+// record is on chain, so the stand-in for the chain follows each move.
+async function soldByCard() {
+  const listed = await listedItem();
+  const fake = fakeStripe();
+  const where = { owner: listed.info.owner };
+  const signers: string[][] = [];
+  const deps: CardDeps = {
+    stripe: fake.stripe,
+    asset: async () => ({ ...listed.info, owner: where.owner }),
+    send: async (_ixs, keys) => {
+      signers.push(keys.map((k) => k.publicKey.toBase58()));
+      return `sig-${uniq()}`;
+    },
+  };
+  const r = await startCardPayment(listed.offer.id, `buyer-${uniq()}@example.com`, deps);
+  await fulfillCardPayment(succeeded(fake.pi(1), 4250), deps);
+  const order = (await db().query.orders.findFirst({ where: eq(schema.orders.id, r.order_id) }))!;
+  where.owner = order.buyerWallet;
+  signers.length = 0;
+  return { ...listed, ...fake, deps, where, signers, order };
+}
+
+const statusOf = async (id: string) => (await db().query.orders.findFirst({ where: eq(schema.orders.id, id) }))!.status;
+
+describe("card refunds", () => {
+  it("lets the maker refund an unshipped sale: money back, record back to the maker, once", async () => {
+    const s = await soldByCard();
+    // A successful move puts the record in the maker's vault.
+    const deps: CardDeps = {
+      ...s.deps,
+      send: async (ixs, keys) => {
+        s.where.owner = s.merchant.vaultWallet;
+        return s.deps.send!(ixs, keys);
+      },
+    };
+    expect(await refundCardOrder(s.merchant.id, s.order.id, { reason: "changed their mind" }, deps)).toMatchObject({ refunded: true, returned: true });
+    expect(s.calls.refunds[0]).toMatchObject({ payment_intent: s.pi(1), reverse_transfer: true, refund_application_fee: true });
+    expect(s.calls.refundKeys[0]).toBe(`refund-${s.order.id}`);
+    // The held wallet signs the record back over (the fee payer is added by the sender).
+    expect(s.signers).toEqual([[s.order.buyerWallet]]);
+    const order = (await db().query.orders.findFirst({ where: eq(schema.orders.id, s.order.id) }))!;
+    expect(order.status).toBe("refunded");
+    expect(order.events.map((e) => e.s)).toEqual(expect.arrayContaining(["refunded", "returned-nft"]));
+    expect(await db().query.items.findFirst({ where: eq(schema.items.id, s.item.id) })).toMatchObject({ status: "delisted", heldFor: null });
+
+    // Stripe's own refund event for it changes nothing, and it can't be refunded twice.
+    expect(await chargeRefunded({ payment_intent: s.pi(1), refunded: true, amount_refunded: 4250, currency: "usd" }, deps)).toMatchObject({ outcome: "already" });
+    await expect(refundCardOrder(s.merchant.id, s.order.id, {}, deps)).rejects.toMatchObject({ status: 409 });
+    expect(s.calls.refunds).toHaveLength(1);
+  });
+
+  it("needs the item back once shipped, and only the maker can refund", async () => {
+    const s = await soldByCard();
+    await db().update(schema.orders).set({ status: "shipped" }).where(eq(schema.orders.id, s.order.id));
+    await expect(refundCardOrder(s.merchant.id, s.order.id, {}, s.deps)).rejects.toThrow(/once the item is back/);
+    const other = await createMerchant({ name: `Other ${uniq()}`, domain: `other-${uniq()}.example` });
+    await expect(refundCardOrder(other.id, s.order.id, { returned: true }, s.deps)).rejects.toMatchObject({ status: 404 });
+    expect(s.calls.refunds).toHaveLength(0);
+    expect(await refundCardOrder(s.merchant.id, s.order.id, { returned: true }, s.deps)).toMatchObject({ refunded: true });
+  });
+
+  it("refuses before refunding when the buyer has taken the record to their own wallet", async () => {
+    const s = await soldByCard();
+    s.where.owner = Keypair.generate().publicKey.toBase58();
+    await expect(refundCardOrder(s.merchant.id, s.order.id, {}, s.deps)).rejects.toThrow(/Stripe Dashboard/);
+    expect(s.calls.refunds).toHaveLength(0);
+    expect(await statusOf(s.order.id)).toBe("paid");
+  });
+
+  it("applies a full refund made in the Stripe Dashboard, and only notes a partial one", async () => {
+    const s = await soldByCard();
+    expect(await chargeRefunded({ payment_intent: s.pi(1), refunded: false, amount_refunded: 500, currency: "usd" }, s.deps)).toMatchObject({ outcome: "partial" });
+    expect(await statusOf(s.order.id)).toBe("paid");
+
+    expect(await chargeRefunded({ payment_intent: s.pi(1), refunded: true, amount_refunded: 4250, currency: "usd" }, s.deps)).toMatchObject({ outcome: "refunded", returned: true });
+    expect(s.calls.refunds).toHaveLength(0); // Stripe had already refunded it
+    expect(s.signers).toEqual([[s.order.buyerWallet]]);
+    expect(await statusOf(s.order.id)).toBe("refunded");
+  });
+
+  it("keeps the refund when returning the record fails, and retries just the return", async () => {
+    const s = await soldByCard();
+    const failing: CardDeps = {
+      ...s.deps,
+      send: async () => {
+        throw new Error("network down");
+      },
+    };
+    expect(await refundCardOrder(s.merchant.id, s.order.id, {}, failing)).toMatchObject({ refunded: true, returned: false, problem: "network down" });
+    const order = (await db().query.orders.findFirst({ where: eq(schema.orders.id, s.order.id) }))!;
+    expect(order.status).toBe("refunded");
+    expect(order.events.at(-1)).toMatchObject({ s: "return-failed", note: "network down" });
+
+    expect(await refundCardOrder(s.merchant.id, s.order.id, {}, s.deps)).toMatchObject({ refunded: true, returned: true });
+    expect(s.calls.refunds).toHaveLength(1);
   });
 });
