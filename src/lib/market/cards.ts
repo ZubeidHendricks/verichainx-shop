@@ -191,6 +191,8 @@ export async function fulfillCardPayment(
   if (!taken) return { outcome: "already" as const, order };
 
   const offer = await getOffer(order.offerId);
+  // Until the NFT has moved, any problem means the buyer can't get the item: refund them.
+  let sig: string, itemId: string, holderId: string;
   try {
     if (!offer) throw new HttpError("Offer not found", 404);
     // The price was fixed when the payment started, so the offer having expired since doesn't matter;
@@ -210,18 +212,23 @@ export async function fulfillCardPayment(
       asset,
       memo: { t: "order", o: order.id, asset: order.asset, s: "paid", h: sha256Hex(canonicalJson({ order: order.id, payment: "card", intent: pi.id, to: order.buyerWallet })) },
     });
-    const sig = await (deps.send ?? send)(ixs, [settlementKey(), kp]);
-    await db().update(schema.orders).set({ txSig: sig, events: appendEvent({ s: "delivered-nft", sig }) }).where(eq(schema.orders.id, order.id));
-    await db().update(schema.items).set({ status: "sold", heldFor: holder.id }).where(eq(schema.items.id, item.id));
-    await db().update(schema.resaleListings).set({ active: 0 }).where(eq(schema.resaleListings.asset, order.asset));
-    // Any USDC order still open for this item can no longer settle.
-    await db().update(schema.orders).set({ status: "failed" }).where(and(eq(schema.orders.asset, order.asset), eq(schema.orders.status, "pending")));
-    const done = { ...taken, txSig: sig };
-    if (pi.receipt_email) await mailCardReceipt(done, pi.receipt_email).catch(() => {});
-    return { outcome: "fulfilled" as const, order: done };
+    sig = await (deps.send ?? send)(ixs, [settlementKey(), kp]);
+    itemId = item.id;
+    holderId = holder.id;
   } catch (err) {
     return refund({ ...taken, status: "paid" }, `Couldn't register the item to you: ${(err as Error).message}`, deps);
   }
+
+  // The NFT is the buyer's now, so the sale stands: never refund past this point. If recording it
+  // fails, the error reaches the webhook (Stripe retries; the order is already taken) and the logs.
+  await db().update(schema.orders).set({ txSig: sig, events: appendEvent({ s: "delivered-nft", sig }) }).where(eq(schema.orders.id, order.id));
+  await db().update(schema.items).set({ status: "sold", heldFor: holderId }).where(eq(schema.items.id, itemId));
+  await db().update(schema.resaleListings).set({ active: 0 }).where(eq(schema.resaleListings.asset, order.asset));
+  // Any USDC order still open for this item can no longer settle.
+  await db().update(schema.orders).set({ status: "failed" }).where(and(eq(schema.orders.asset, order.asset), eq(schema.orders.status, "pending")));
+  const done = { ...taken, txSig: sig };
+  if (pi.receipt_email) await mailCardReceipt(done, pi.receipt_email).catch(() => {});
+  return { outcome: "fulfilled" as const, order: done };
 }
 
 // Gives the whole payment back, the maker's part and the fee, and records why.

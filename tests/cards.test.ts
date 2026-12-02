@@ -100,12 +100,13 @@ describe("card payments", () => {
     const { stripe, calls, pi } = fakeStripe();
     const r = await startCardPayment(offer.id, `buyer-${uniq()}@example.com`, { stripe, asset: async () => info });
     const sent: string[][] = [];
-    const deps: CardDeps = { stripe, asset: async () => info, send: async (_ixs, signers) => (sent.push(signers.map((s) => s.publicKey.toBase58())), "sig-card") };
+    const sig = `sig-card-${uniq()}`;
+    const deps: CardDeps = { stripe, asset: async () => info, send: async (_ixs, signers) => (sent.push(signers.map((s) => s.publicKey.toBase58())), sig) };
 
     const first = await fulfillCardPayment(succeeded(pi(1), 4250), deps);
-    expect(first.outcome).toBe("fulfilled");
+    expect(first).toMatchObject({ outcome: "fulfilled" });
     const order = (await db().query.orders.findFirst({ where: eq(schema.orders.id, r.order_id) }))!;
-    expect(order).toMatchObject({ status: "paid", txSig: "sig-card" });
+    expect(order).toMatchObject({ status: "paid", txSig: sig });
     // The settlement key moves it out of the vault; the held wallet signs the memo as the new owner.
     expect(sent).toEqual([[settlementKey().publicKey.toBase58(), order.buyerWallet]]);
     const sold = (await db().query.items.findFirst({ where: eq(schema.items.id, item.id) }))!;
@@ -132,6 +133,20 @@ describe("card payments", () => {
     await startCardPayment(b.offer.id, `buyer-${uniq()}@example.com`, { stripe: s2.stripe, asset: async () => b.info });
     const r2 = await fulfillCardPayment(succeeded(s2.pi(1), 100), { stripe: s2.stripe, asset: async () => b.info, send: async () => "never" });
     expect(r2).toMatchObject({ outcome: "refunded", reason: "The amount charged didn't match the order." });
+  });
+
+  it("never refunds once the item has moved to the buyer, even if recording it fails", async () => {
+    const first = await listedItem();
+    const second = await listedItem();
+    const s1 = fakeStripe();
+    const s2 = fakeStripe();
+    const sig = `sig-dup-${uniq()}`;
+    await startCardPayment(first.offer.id, `buyer-${uniq()}@example.com`, { stripe: s1.stripe, asset: async () => first.info });
+    await startCardPayment(second.offer.id, `buyer-${uniq()}@example.com`, { stripe: s2.stripe, asset: async () => second.info });
+    expect(await fulfillCardPayment(succeeded(s1.pi(1), 4250), { stripe: s1.stripe, asset: async () => first.info, send: async () => sig })).toMatchObject({ outcome: "fulfilled" });
+    // The second NFT moves, then saving its (here, clashing) signature fails: the error surfaces, no refund.
+    await expect(fulfillCardPayment(succeeded(s2.pi(1), 4250), { stripe: s2.stripe, asset: async () => second.info, send: async () => sig })).rejects.toThrow();
+    expect(s2.calls.refunds).toHaveLength(0);
   });
 
   it("ignores payments it didn't start and charges that didn't succeed", async () => {
