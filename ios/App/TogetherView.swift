@@ -7,7 +7,11 @@ struct TogetherView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if !session.signedIn {
+                if PartyModel.demoMode {
+                    #if DEBUG
+                    PartyView(model: .demo(), session: session)
+                    #endif
+                } else if !session.signedIn {
                     HBSignInView(session: session)
                 } else if let cartID = session.cartID, let token = session.token, let user = session.user {
                     PartyView(model: PartyModel(cartID: cartID, token: token, me: user), session: session)
@@ -174,7 +178,7 @@ private struct LobbyView: View {
 private struct PartyView: View {
     @State var model: PartyModel
     let session: TogetherSession
-    @State private var pane = 0
+    @State private var pane = UserDefaults.standard.integer(forKey: "partyPane")
     @State private var picking = false
     @State private var message = ""
     @Environment(\.openURL) private var openURL

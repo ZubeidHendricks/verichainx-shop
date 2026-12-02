@@ -3,3 +3,4 @@ build/
 DerivedData/
 *.xcuserstate
 build2/
+appstore/*.mp4

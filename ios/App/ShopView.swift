@@ -55,8 +55,8 @@ struct ShopView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if model.turns.isEmpty { intro }
-                        ForEach(Array(model.turns.enumerated()), id: \.offset) { _, turn in
-                            Bubble(turn: turn)
+                        ForEach(Array(model.turns.enumerated()), id: \.offset) { i, turn in
+                            Bubble(turn: turn).id("turn-\(i)")
                         }
                         if model.busy {
                             HStack(spacing: 8) {
@@ -69,7 +69,7 @@ struct ShopView: View {
                             FlowChips(options: q.options) { option in Task { await model.send(option) } }
                         }
                         if let items = model.result?.items, !items.isEmpty, !model.busy {
-                            results(items)
+                            results(items).id("results")
                         }
                         if let error = model.error {
                             Text(error).font(.footnote).foregroundStyle(Theme.fail)
@@ -79,10 +79,28 @@ struct ShopView: View {
                     .padding()
                 }
                 .onChange(of: model.turns.count) { withAnimation { proxy.scrollTo("bottom") } }
+                // When results arrive, show the agent's answer and the first results, not the end of the grid.
+                .onChange(of: model.result?.items.count) {
+                    guard model.result?.items.isEmpty == false else { return }
+                    withAnimation { proxy.scrollTo("results", anchor: .bottom) }
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        withAnimation { proxy.scrollTo("turn-\(model.turns.count - 1)", anchor: .top) }
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Theme.vellum)
             .navigationTitle("Shop")
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.result != nil {
+                    Label("Powered by VeriChainX", systemImage: "checkmark.seal.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.brass)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+            }
             .toolbar {
                 if model.result != nil {
                     Button("New search", systemImage: "square.and.pencil") { model.reset() }
@@ -91,10 +109,33 @@ struct ShopView: View {
             .safeAreaInset(edge: .bottom) { composer }
             .sheet(item: $selected) { ItemDetailView(item: $0) }
         }
+        #if DEBUG
+        // `-autoShop "<request>"` sends a request on launch and `-autoOpenItem YES` opens the first result,
+        // for App Store screenshots and the preview video.
+        .task {
+            guard model.result == nil, let ask = UserDefaults.standard.string(forKey: "autoShop") else { return }
+            try? await Task.sleep(for: .seconds(UserDefaults.standard.double(forKey: "autoShopDelay")))
+            for ch in ask {
+                model.input.append(ch)
+                try? await Task.sleep(for: .milliseconds(45))
+            }
+            print("DEMO sent \(Date().timeIntervalSince1970)")
+            await model.send()
+            print("DEMO results \(Date().timeIntervalSince1970)")
+            if UserDefaults.standard.bool(forKey: "autoOpenItem"), let first = model.result?.items.first {
+                try? await Task.sleep(for: .seconds(2.5))
+                selected = first
+            }
+        }
+        #endif
     }
 
     private var intro: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Label("VERICHAINX AGENTIC SHOPPING", systemImage: "checkmark.seal.fill")
+                .font(.caption.weight(.bold))
+                .tracking(1.2)
+                .foregroundStyle(Theme.brass)
             Text("Tell the agent what you want.")
                 .font(.largeTitle.weight(.bold))
             Text("It asks what it needs, then searches verified makers and real stores. Every result is checked for authenticity, the seller and delivery before you see it.")
@@ -293,7 +334,7 @@ struct ItemDetailView: View {
                         .buttonBorderShape(.capsule)
                         .tint(Theme.ink)
                         Text(item.source == .maker
-                             ? "Opens the secure checkout. The ownership NFT is registered to you."
+                             ? "Opens the VeriChainX checkout. The ownership NFT is registered to you."
                              : "Opens the store's own checkout, where you pay with Shop Pay or a card.")
                             .font(.caption)
                             .foregroundStyle(Theme.inkSoft)

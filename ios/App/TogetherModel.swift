@@ -113,6 +113,7 @@ final class PartyModel {
     var catalogLoading = false
 
     @ObservationIgnored private var socket: HBPartySocket?
+    @ObservationIgnored private var isDemo = false
 
     init(cartID: String, token: String, me: HBUser) {
         self.cartID = cartID
@@ -127,6 +128,7 @@ final class PartyModel {
     var currency: String? { activeItems.first?.currency }
 
     func open() async {
+        guard !isDemo else { return }
         await attempt {
             let cart = try await HBClient.cart(self.cartID, token: self.token)
             self.cart = cart
@@ -233,6 +235,11 @@ final class PartyModel {
     }
 
     func add(_ product: HBProduct) async {
+        if isDemo {
+            items.append(HBItem(id: UUID().uuidString, productId: product.id, quantity: 1, unitPrice: product.price,
+                                totalPrice: product.price, currency: "USD", addedByUserId: me.id, product: product))
+            return
+        }
         await attempt {
             var item = try await HBClient.addItem(cart: self.cartID, productID: product.id, token: self.token)
             if item.shownProduct == nil { item.product = product }
@@ -297,3 +304,57 @@ final class PartyModel {
         }
     }
 }
+
+extension PartyModel {
+    static var demoMode: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "demoParty")
+        #else
+        false
+        #endif
+    }
+}
+
+#if DEBUG
+// `-demoParty YES` shows a filled-in party without a server, for App Store screenshots and the preview video.
+// It uses HeyBuddy's own demo catalog (services/seed.go in heybuddy-shoptogether).
+extension PartyModel {
+
+    static func demo() -> PartyModel {
+        func img(_ id: String) -> [String] { ["https://images.unsplash.com/\(id)?w=800&q=80"] }
+        let catalog = [
+            HBProduct(id: "p1", title: "Studio Wireless Headphones", price: 249, currency: "USD", images: img("photo-1505740420928-5e560c06d30e")),
+            HBProduct(id: "p2", title: "Everyday Runner Sneakers", price: 120, currency: "USD", images: img("photo-1542291026-7eec264c27ff")),
+            HBProduct(id: "p3", title: "Compact Espresso Machine", price: 389, currency: "USD", images: img("photo-1517668808822-9ebb02f2a0e6")),
+            HBProduct(id: "p4", title: "Weekender Backpack", price: 165, currency: "USD", images: img("photo-1553062407-98eeb64c6a62")),
+            HBProduct(id: "p5", title: "Field Watch, Sand", price: 310, currency: "USD", images: img("photo-1524592094714-0f0654e20314")),
+            HBProduct(id: "p6", title: "Portable Party Speaker", price: 95, currency: "USD", images: img("photo-1608043152269-423dbba4e7e1")),
+        ]
+        let me = HBUser(id: "u1", email: "you@example.com", displayName: "Sam")
+        let m = PartyModel(cartID: "demo", token: "", me: me)
+        m.isDemo = true
+        m.live = true
+        m.inviteCode = "K7QM4RTX"
+        m.catalog = catalog
+        m.cart = HBCart(id: "demo", vendorId: "v1", hostUserId: "u1", sessionName: "Road trip gear", status: "active")
+        m.participants = [
+            HBParticipant(id: "a", userId: "u1", displayName: "Sam", role: "host", status: "active"),
+            HBParticipant(id: "b", userId: "u2", displayName: "Lerato", role: "participant", status: "active"),
+            HBParticipant(id: "c", userId: "u3", displayName: "Josh", role: "participant", status: "active"),
+            HBParticipant(id: "d", userId: "u4", displayName: "Aisha", role: "participant", status: "active"),
+        ]
+        func item(_ p: HBProduct, _ q: Int, by: String) -> HBItem {
+            HBItem(id: "i" + p.id, productId: p.id, quantity: q, unitPrice: p.price, totalPrice: p.price * Double(q),
+                   currency: "USD", addedByUserId: by, product: p)
+        }
+        m.items = [item(catalog[5], 1, by: "u2"), item(catalog[3], 2, by: "u1"), item(catalog[1], 1, by: "u3")]
+        m.chat = [
+            ChatLine(id: "c1", sender: "Lerato", senderID: "u2", text: "Found a speaker for the car 🎶", product: catalog[5], mine: false),
+            ChatLine(id: "c2", sender: "Sam", senderID: "u1", text: "Yes! Added two backpacks too", mine: true),
+            ChatLine(id: "c3", sender: "Josh", senderID: "u3", text: "Can we split the bill four ways?", mine: false),
+            ChatLine(id: "c4", sender: "Aisha", senderID: "u4", text: "Already on it, checkout splits it for us", mine: false),
+        ]
+        return m
+    }
+}
+#endif

@@ -49,7 +49,9 @@ struct CheckView: View {
         .task {
             if UserDefaults.standard.bool(forKey: "autoCheckExample"), model.result == nil {
                 model.text = example
+                print("DEMO sent \(Date().timeIntervalSince1970)")
                 await model.run()
+                print("DEMO results \(Date().timeIntervalSince1970)")
             }
         }
         #endif
