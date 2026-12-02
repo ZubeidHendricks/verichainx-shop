@@ -126,17 +126,19 @@ final class PartyE2ETests: XCTestCase {
         _ = try await friend.waitFor("checkout_completed")
         friend.disconnect()
     }
+}
 
-    // MARK: Helpers
+// Shared by the end-to-end tests.
+extension XCTestCase {
 
-    @MainActor private func type(_ field: XCUIElement, _ text: String) {
+    @MainActor func type(_ field: XCUIElement, _ text: String) {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "\(field) exists")
         field.tap()
         field.typeText(text)
     }
 
     // iOS offers a strong password over new-password fields; turn it down and type the test's own.
-    @MainActor private func typePassword(_ app: XCUIApplication, _ field: XCUIElement, _ text: String) {
+    @MainActor func typePassword(_ app: XCUIApplication, _ field: XCUIElement, _ text: String) {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         for label in ["Choose My Own Password", "Not Now", "Close"] {
@@ -152,7 +154,7 @@ final class PartyE2ETests: XCTestCase {
     }
 
     // After sign-up iOS asks to save the password; the test's throwaway password isn't kept.
-    @MainActor private func dismissSavePassword(_ app: XCUIApplication) {
+    @MainActor func dismissSavePassword(_ app: XCUIApplication) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for owner in [app, springboard] {
             let notNow = owner.buttons["Not Now"].firstMatch
@@ -163,11 +165,27 @@ final class PartyE2ETests: XCTestCase {
         }
     }
 
-    @MainActor private func snap(_ app: XCUIApplication, _ name: String) {
+    @MainActor func snap(_ app: XCUIApplication, _ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot())
         a.name = name
         a.lifetime = .keepAlways
         add(a)
+    }
+
+    // Launches the app against a server, signs up in Shop together, and returns at the lobby.
+    @MainActor func launchAndSignUp(server: URL, name: String, email: String, password: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["HB_BASE_URL"] = server.absoluteString
+        app.launchArguments += ["-hbReset", "YES", "-partyPane", "0", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        app.tabBars.buttons["Shop together"].tap()
+        type(app.textFields["Your name"], name)
+        type(app.textFields["Email"], email)
+        typePassword(app, app.secureTextFields["Password (8 characters or more)"], password)
+        app.buttons["Create account"].tap()
+        dismissSavePassword(app)
+        XCTAssertTrue(app.textFields["What are you shopping for?"].waitForExistence(timeout: 10), "Signed up and reached the lobby")
+        return app
     }
 }
 
@@ -232,11 +250,11 @@ final class Friend: @unchecked Sendable {
     }
 
     // Waits for the next message of a type from someone else, and returns its data.
-    func waitFor(_ type: String, timeout: TimeInterval = 10) async throws -> [String: Any] {
+    func waitFor(_ type: String, timeout: TimeInterval = 10, where match: @escaping ([String: Any]) -> Bool = { _ in true }) async throws -> [String: Any] {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             let hit: [String: Any]? = lock.withLock {
-                guard let i = inbox.firstIndex(where: { $0["type"] as? String == type }) else { return nil }
+                guard let i = inbox.firstIndex(where: { $0["type"] as? String == type && match($0["data"] as? [String: Any] ?? [:]) }) else { return nil }
                 return inbox.remove(at: i)
             }
             if let hit { return hit["data"] as? [String: Any] ?? [:] }
@@ -259,14 +277,19 @@ final class Friend: @unchecked Sendable {
     }
 
     func say(_ text: String, product: Product? = nil) async throws {
-        var message: [String: Any] = ["id": UUID().uuidString, "senderId": id, "senderName": name, "content": text,
-                                      "type": product == nil ? "text" : "product_share",
-                                      "timestamp": ISO8601DateFormatter().string(from: .now), "reactions": [Any]()]
+        var meta: [String: Any]?
         if let product {
-            var meta: [String: Any] = ["productId": product.id, "productTitle": product.title, "productPrice": product.price]
-            if let image = product.image { meta["productImage"] = image }
-            message["metadata"] = meta
+            meta = ["productId": product.id, "productTitle": product.title, "productPrice": product.price]
+            if let image = product.image { meta?["productImage"] = image }
         }
+        try await sayRaw(text, meta: meta, type: product == nil ? "text" : "product_share")
+    }
+
+    func sayRaw(_ text: String, meta: [String: Any]?, type: String = "text") async throws {
+        var message: [String: Any] = ["id": UUID().uuidString, "senderId": id, "senderName": name, "content": text,
+                                      "type": type,
+                                      "timestamp": ISO8601DateFormatter().string(from: .now), "reactions": [Any]()]
+        if let meta { message["metadata"] = meta }
         let frame: [String: Any] = ["type": "chat_message", "data": ["message": message, "sessionId": cartID],
                                     "timestamp": ISO8601DateFormatter().string(from: .now)]
         let s = String(data: try JSONSerialization.data(withJSONObject: frame), encoding: .utf8)!
@@ -288,6 +311,48 @@ final class Friend: @unchecked Sendable {
 
     func payShare() async throws {
         _ = try await call("POST", "shared-carts/\(cartID)/checkout/confirm")
+    }
+
+    // MARK: Hosting and paying for a party (the store-payment tests)
+
+    func hostParty(named name: String) async throws -> String {
+        let v = try await call("GET", "vendors?limit=1")
+        vendorID = ((v["vendors"] as! [[String: Any]])[0])["id"] as! String
+        let c = try await call("POST", "shared-carts?vendorId=\(vendorID)", ["sessionName": name, "hostDisplayName": self.name])
+        cartID = (c["data"] as! [String: Any])["id"] as! String
+        let i = try await call("POST", "shared-carts/\(cartID)/invites", ["expiresIn": 24])
+        return (i["data"] as! [String: Any])["inviteCode"] as? String ?? (i["data"] as! [String: Any])["code"] as! String
+    }
+
+    func setAddress() async throws {
+        _ = try await call("PUT", "shared-carts/\(cartID)/delivery-address",
+                           ["name": "Sam Test", "line1": "1 Test Street", "city": "Cape Town", "country": "South Africa", "postcode": "8001"])
+    }
+
+    func startCheckout() async throws {
+        _ = try await call("POST", "shared-carts/\(cartID)/checkout/start")
+    }
+
+    // "I'll pay": gets the store's checkout and pays it there (the stand-in store's Pay button).
+    func payTheStore() async throws {
+        let r = try await call("POST", "shared-carts/\(cartID)/checkout/pay")
+        let invoice = URL(string: (r["data"] as! [String: Any])["checkoutUrl"] as! String)!
+        var req = URLRequest(url: invoice.appending(path: "pay"))
+        req.httpMethod = "POST"
+        _ = try await URLSession.shared.data(for: req)
+        _ = try await call("GET", "shared-carts/\(cartID)/checkout") // the server asks the store and completes the party
+    }
+
+    func checkout() async throws -> [String: Any] {
+        (try await call("GET", "shared-carts/\(cartID)/checkout"))["data"] as! [String: Any]
+    }
+
+    func settle(_ userID: String) async throws {
+        _ = try await call("POST", "shared-carts/\(cartID)/checkout/shares/\(userID)/settle")
+    }
+
+    func sharePayback(_ handles: [String: String]) async throws {
+        try await sayRaw("I paid the store for our order 🎉 Pay me back your share", meta: ["kind": "payback", "handles": handles])
     }
 
     func disconnect() { socket?.cancel(with: .goingAway, reason: nil) }

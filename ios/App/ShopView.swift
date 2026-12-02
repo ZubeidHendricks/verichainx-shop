@@ -286,11 +286,18 @@ struct ItemDetailView: View {
     let item: ShopItem
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+    @State private var checkout: CheckoutLink?
+    @State private var orderPlaced = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if orderPlaced {
+                        Label("Order placed. The store will email your receipt.", systemImage: "checkmark.seal.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.pass)
+                    }
                     AsyncImage(url: item.photo) { $0.resizable().scaledToFit() } placeholder: { Theme.rule.frame(height: 240) }
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
@@ -325,7 +332,9 @@ struct ItemDetailView: View {
                     }
                     if item.recommendation != .avoid, let buy = item.buyURL {
                         Button {
-                            openURL(buy)
+                            // Store items are paid at the store's own checkout, shown here in the app.
+                            // USDC payments for maker items stay on the VeriChainX website.
+                            if item.source == .maker { openURL(buy) } else { checkout = CheckoutLink(url: buy) }
                         } label: {
                             Text(item.source == .maker ? "Buy with USDC" : "Buy on \(item.seller)")
                                 .frame(maxWidth: .infinity, minHeight: 48)
@@ -335,7 +344,7 @@ struct ItemDetailView: View {
                         .tint(Theme.ink)
                         Text(item.source == .maker
                              ? "Opens the VeriChainX checkout. The ownership NFT is registered to you."
-                             : "Opens the store's own checkout, where you pay with Shop Pay or a card.")
+                             : "Pay at \(item.seller)'s own checkout, right here: Apple Pay, Shop Pay or a card. The store takes the payment, not HeyBuddy.")
                             .font(.caption)
                             .foregroundStyle(Theme.inkSoft)
                     }
@@ -349,6 +358,9 @@ struct ItemDetailView: View {
             .background(Theme.vellum)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+            .sheet(item: $checkout) { link in
+                StoreCheckoutView(link: link, onComplete: { _ in orderPlaced = true }) { checkout = nil }
+            }
         }
     }
 }

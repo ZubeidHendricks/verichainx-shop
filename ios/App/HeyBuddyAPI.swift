@@ -91,6 +91,20 @@ struct HBCheckout: Codable, Equatable {
     var payerId: String?
     var paid: Bool?
 
+    init(mode: String, shares: [HBShare]?, payerId: String? = nil, paid: Bool?) {
+        self.mode = mode; self.shares = shares; self.payerId = payerId; self.paid = paid
+    }
+
+    // The server sends payerId "" until someone has said they'll pay.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decode(String.self, forKey: .mode)
+        shares = try c.decodeIfPresent([HBShare].self, forKey: .shares)
+        let payer = try c.decodeIfPresent(String.self, forKey: .payerId)
+        payerId = payer?.isEmpty == false ? payer : nil
+        paid = try c.decodeIfPresent(Bool.self, forKey: .paid)
+    }
+
     var started: Bool { !(shares ?? []).isEmpty }
     var atStore: Bool { mode == "shopify" }
 }
@@ -151,6 +165,24 @@ enum HBTokenStore {
 
 // MARK: REST
 
+// The store ships physical goods, so the party has to say where the order goes before it can pay.
+struct HBNeedsAddress: LocalizedError {
+    var errorDescription: String? { "Add a delivery address first." }
+}
+
+struct HBAddress: Codable, Equatable {
+    var name = ""
+    var line1 = ""
+    var line2 = ""
+    var city = ""
+    var province = ""
+    var country = ""
+    var postcode = ""
+    var phone = ""
+
+    var complete: Bool { [name, line1, city, country].allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+}
+
 struct HBUnauthorized: LocalizedError {
     var errorDescription: String? { "Your HeyBuddy sign-in has expired. Sign in again." }
 }
@@ -187,7 +219,11 @@ enum HBClient {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401, token != nil, !path.hasPrefix("auth/") { throw HBUnauthorized() }
-        guard (200..<300).contains(status) else { throw APIError(message: message(from: data, status: status)) }
+        guard (200..<300).contains(status) else {
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               obj["code"] as? String == "delivery_address_required" { throw HBNeedsAddress() }
+            throw APIError(message: message(from: data, status: status))
+        }
         do {
             if wrapped { return try JSONDecoder().decode(Envelope<T>.self, from: data).data }
             return try JSONDecoder().decode(T.self, from: data)
@@ -312,6 +348,19 @@ enum HBClient {
 
     static func settleShare(_ cart: String, user: String, token: String) async throws -> HBCheckout {
         try await call("POST", "shared-carts/\(cart)/checkout/shares/\(user)/settle", token: token)
+    }
+
+    private struct AddressState: Decodable { let required: Bool; let address: HBAddress? }
+
+    static func deliveryAddress(_ cart: String, token: String) async throws -> (required: Bool, address: HBAddress?) {
+        let r: AddressState = try await call("GET", "shared-carts/\(cart)/delivery-address", token: token)
+        return (r.required, r.address)
+    }
+
+    static func saveDeliveryAddress(_ cart: String, _ a: HBAddress, token: String) async throws {
+        let body: [String: Any] = ["name": a.name, "line1": a.line1, "line2": a.line2, "city": a.city,
+                                   "province": a.province, "country": a.country, "postcode": a.postcode, "phone": a.phone]
+        let _: EmptyData? = try await call("PUT", "shared-carts/\(cart)/delivery-address", body: body, token: token, as: EmptyData?.self)
     }
 
     // Anything we don't need to read back.

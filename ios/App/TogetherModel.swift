@@ -21,6 +21,7 @@ final class TogetherSession {
         // `-hbReset YES` starts signed out with no party, for UI tests.
         if UserDefaults.standard.bool(forKey: "hbReset") {
             HBTokenStore.save(nil)
+            UserDefaults.standard.removeObject(forKey: "hb.payback")
             token = nil
             cartID = nil
         }
@@ -124,6 +125,12 @@ final class PartyModel {
     var catalogLoading = false
     var checkout: HBCheckout?
     var paying = false
+    var needsAddress = false
+    // Pay-back details people in the party have shared, by user id. Kept per party on this phone,
+    // since chat isn't saved on the server.
+    var paybacks: [String: PaybackHandles] = [:] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(paybacks), forKey: "hb.paybacks.\(cartID)") }
+    }
 
     @ObservationIgnored private var socket: HBPartySocket?
     @ObservationIgnored private var isDemo = false
@@ -132,6 +139,8 @@ final class PartyModel {
         self.cartID = cartID
         self.token = token
         self.me = me
+        if let d = UserDefaults.standard.data(forKey: "hb.paybacks.\(cartID)"),
+           let p = try? JSONDecoder().decode([String: PaybackHandles].self, from: d) { paybacks = p }
     }
 
     var isHost: Bool { cart?.hostUserId == me.id }
@@ -142,6 +151,10 @@ final class PartyModel {
     var completed: Bool { cart?.status == "completed" }
     var myShare: HBShare? { checkout?.shares?.first { $0.userId == me.id } }
     var paidCount: Int { checkout?.shares?.filter(\.paid).count ?? 0 }
+    var payer: HBShare? { checkout?.shares?.first { $0.userId == checkout?.payerId } }
+    var iAmPayer: Bool { checkout?.payerId == me.id }
+    // A store order that has been paid: everyone but the payer now owes them.
+    var storePaid: Bool { checkout?.atStore == true && checkout?.paid == true }
 
     func open() async {
         guard !isDemo else { return }
@@ -201,6 +214,16 @@ final class PartyModel {
         case "chat_message":
             guard let m = data["message"] as? [String: Any], let text = m["content"] as? String else { return }
             let meta = m["metadata"] as? [String: Any]
+            let sender = m["senderId"] as? String ?? userID
+            switch meta?["kind"] as? String {
+            case "payback":
+                if let sender, let h = meta?["handles"] as? [String: Any] { paybacks[sender] = PaybackHandles(h) }
+            case "payback_request":
+                // Someone missed the payer's details; the payer's app answers for them.
+                if iAmPayer, storePaid, !PaybackHandles.mine.isEmpty { sharePaybackDetails() }
+            default:
+                break
+            }
             var product: HBProduct?
             if let pid = meta?["productId"] as? String, let title = meta?["productTitle"] as? String {
                 product = HBProduct(id: pid, title: title, price: meta?["productPrice"] as? Double ?? 0,
@@ -281,7 +304,7 @@ final class PartyModel {
         await attempt { try await HBClient.removeItem(cart: self.cartID, item: item.id, token: self.token) }
     }
 
-    func send(_ text: String, product: HBProduct? = nil) {
+    func send(_ text: String, product: HBProduct? = nil, meta extra: [String: Any]? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || product != nil else { return }
         let id = UUID().uuidString
@@ -296,6 +319,7 @@ final class PartyModel {
             if let img = product.images?.first { meta["productImage"] = img }
             message["metadata"] = meta
         }
+        if let extra { message["metadata"] = extra }
         socket?.send("chat_message", ["message": message, "sessionId": cartID])
         chat.append(ChatLine(id: id, sender: me.displayName, senderID: me.id, text: message["content"] as! String,
                              product: product, mine: true))
@@ -306,6 +330,50 @@ final class PartyModel {
     func loadCheckout() async {
         guard !isDemo else { return }
         if let c = try? await HBClient.checkout(cartID, token: token) { checkout = c }
+        if storePaid { cart?.status = "completed" }
+        // The first time the payer's app sees the store has been paid, it tells the party how to pay them back.
+        let key = "hb.paybackShared.\(cartID)"
+        if storePaid, iAmPayer, !PaybackHandles.mine.isEmpty, !UserDefaults.standard.bool(forKey: key) {
+            UserDefaults.standard.set(true, forKey: key)
+            sharePaybackDetails()
+        }
+    }
+
+    // MARK: Paying the store, and paying the payer back
+
+    func sharePaybackDetails() {
+        let mine = PaybackHandles.mine
+        guard !mine.isEmpty, live else { return }
+        paybacks[me.id] = mine
+        send("I paid the store for our order 🎉 Pay me back your share: \(mine.summary)",
+             meta: ["kind": "payback", "handles": mine.dictionary])
+    }
+
+    func askForPaybackDetails() {
+        guard let payer else { return }
+        send("\(payer.displayName), how do I pay you back?", meta: ["kind": "payback_request"])
+    }
+
+    func toldPaidBack(with method: String) {
+        guard let share = myShare, let payer else { return }
+        send("I've paid you back \(HBMoney.format(share.amount, share.currency.uppercased())) with \(method), \(payer.displayName) 👍")
+    }
+
+    func loadAddress() async -> HBAddress? {
+        (try? await HBClient.deliveryAddress(cartID, token: token))?.address
+    }
+
+    func saveAddress(_ a: HBAddress) async -> Bool {
+        var ok = false
+        await attempt {
+            try await HBClient.saveDeliveryAddress(self.cartID, a, token: self.token)
+            ok = true
+        }
+        if ok {
+            needsAddress = false
+            await startCheckout()
+        }
+        return ok
     }
 
     func startCheckout() async {
@@ -313,7 +381,16 @@ final class PartyModel {
             demoSplit()
             return
         }
-        await attempt { self.checkout = try await HBClient.startCheckout(self.cartID, token: self.token) }
+        error = nil
+        do {
+            checkout = try await HBClient.startCheckout(cartID, token: token)
+        } catch is HBNeedsAddress {
+            needsAddress = true
+        } catch is HBUnauthorized {
+            unauthorized = true
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func payMyShare() async {
@@ -333,7 +410,10 @@ final class PartyModel {
     // A Shopify store: you pay the whole order at its checkout.
     func payAtStore() async -> URL? {
         var url: URL?
+        paying = true
+        defer { paying = false }
         await attempt { url = try await HBClient.payAtStore(self.cartID, token: self.token) }
+        await loadCheckout()
         return url
     }
 
