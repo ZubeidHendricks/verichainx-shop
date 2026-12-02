@@ -63,7 +63,7 @@ struct CheckView: View {
                 .foregroundStyle(Theme.inkSoft)
             Text("Check a chat before you pay.")
                 .font(.largeTitle.weight(.bold))
-            Text("Paste the messages or add screenshots of the listing, profile and chat. Tip: you can also share screenshots straight from Photos or Messenger to ShopperAI.")
+            Text("Paste the messages or add screenshots of the listing, profile and chat. Tip: you can also share screenshots straight from Photos or Messenger to HeyBuddy.")
                 .foregroundStyle(Theme.inkSoft)
         }
     }
