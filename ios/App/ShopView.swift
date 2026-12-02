@@ -293,7 +293,7 @@ struct ItemDetailView: View {
                         .buttonBorderShape(.capsule)
                         .tint(Theme.ink)
                         Text(item.source == .maker
-                             ? "Opens the VeriChainX checkout. The ownership NFT is registered to you."
+                             ? "Opens the secure checkout. The ownership NFT is registered to you."
                              : "Opens the store's own checkout, where you pay with Shop Pay or a card.")
                             .font(.caption)
                             .foregroundStyle(Theme.inkSoft)

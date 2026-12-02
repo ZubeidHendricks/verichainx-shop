@@ -46,7 +46,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: VeriChainX
+        CFBundleDisplayName: ShopperAI
         VCXBaseURL: $(VCX_BASE_URL)
         UILaunchScreen: {}
         # Lets a debug build reach a dev server on this Mac (localhost); doesn't relax HTTPS anywhere else.
@@ -69,7 +69,7 @@ targets:
     info:
       path: ShareExtension/Info.plist
       properties:
-        CFBundleDisplayName: Check with VeriChainX
+        CFBundleDisplayName: Check with ShopperAI
         VCXBaseURL: $(VCX_BASE_URL)
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

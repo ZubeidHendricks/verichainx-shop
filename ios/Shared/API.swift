@@ -62,7 +62,7 @@ enum API {
         do {
             (data, response) = try await session.data(for: req)
         } catch {
-            throw APIError(message: "Couldn't reach VeriChainX. Check your connection and try again.")
+            throw APIError(message: "Couldn't reach ShopperAI. Check your connection and try again.")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -72,7 +72,7 @@ enum API {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
-            throw APIError(message: "VeriChainX sent an answer this version of the app can't read. Update the app and try again.")
+            throw APIError(message: "ShopperAI sent an answer this version of the app can't read. Update the app and try again.")
         }
     }
 }
