@@ -9,6 +9,7 @@ import { formatUsdc } from "@/lib/money";
 type Order = {
   id: string;
   status: "pending" | "paid" | "shipped" | "delivered" | "failed";
+  payment: "usdc" | "card";
   buyerWallet: string;
   sellerWallet: string;
   asset: string;
@@ -53,6 +54,10 @@ export function OrderStatus({ id }: { id: string }) {
 
   const reached = STEPS.indexOf(order.status as (typeof STEPS)[number]);
   const sigFor = (s: string) => order.events.find((e) => e.s === s);
+  const card = order.payment === "card";
+  const refunded = order.events.findLast((e) => e.s === "refunded");
+  const label = (s: (typeof STEPS)[number]) =>
+    card && s === "pending" ? "Waiting for Stripe to confirm the card payment" : card && s === "paid" ? "Paid by card · registered to your email" : STEP_LABEL[s];
   return (
     <div className="grid gap-8 sm:grid-cols-[240px_1fr]">
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -62,12 +67,20 @@ export function OrderStatus({ id }: { id: string }) {
           <p className="eyebrow">Order {order.id.slice(0, 8)}</p>
           <h1 className="display mt-1 text-5xl">{order.item?.title ?? "Order"}</h1>
           <p className="mt-2 text-[var(--ink-soft)]">
-            {formatUsdc(order.amountUsdc)} USDC · of which {formatUsdc(order.feeUsdc)} network fee
+            {card
+              ? `$${formatUsdc(order.amountUsdc)} by card · of which $${formatUsdc(order.feeUsdc)} VeriChainX fee`
+              : `${formatUsdc(order.amountUsdc)} USDC · of which ${formatUsdc(order.feeUsdc)} network fee`}
           </p>
         </div>
 
-        {order.status === "failed" ? (
-          <p className="sheet p-4 text-[var(--fail)]">The transaction did not settle. Nothing moved: no USDC was taken and the NFT stayed with the seller.</p>
+        {order.status === "failed" && refunded ? (
+          <p className="sheet p-4 text-[var(--fail)]">
+            Refunded in full. {refunded.note?.replace(/ \(refund re_\w+\)$/, "")} Refunds reach your card in 5–10 business days.
+          </p>
+        ) : order.status === "failed" ? (
+          <p className="sheet p-4 text-[var(--fail)]">
+            {card ? "The card payment didn't complete. Nothing was charged and the item stayed with the maker." : "The transaction did not settle. Nothing moved: no USDC was taken and the NFT stayed with the seller."}
+          </p>
         ) : (
           <ol className="grid gap-3" aria-live="polite">
             {STEPS.map((s, i) => {
@@ -84,7 +97,7 @@ export function OrderStatus({ id }: { id: string }) {
                   </span>
                   <div>
                     <p className={done ? "font-semibold" : "text-[var(--muted)]"}>
-                      {STEP_LABEL[s]}
+                      {label(s)}
                       {s === "pending" && order.status === "pending" ? "…" : ""}
                     </p>
                     {ev?.sig && ev.url && (
@@ -101,7 +114,13 @@ export function OrderStatus({ id }: { id: string }) {
 
         {order.status !== "pending" && order.status !== "failed" && (
           <p>
-            The ownership NFT is in your wallet.{" "}
+            {card ? (
+              <>
+                It&apos;s registered to you. <Link className="link" href="/mine">Sign in with your email</Link> to see what you own.{" "}
+              </>
+            ) : (
+              "The ownership NFT is in your wallet. "
+            )}
             <Link className="link" href={`/i/${order.asset}`}>
               See the item record
             </Link>

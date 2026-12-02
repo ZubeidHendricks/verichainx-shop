@@ -14,9 +14,11 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/orders/[id]">) 
     if (!order) return Response.json({ error: "Order not found" }, { status: 404 });
     const offer = await db().query.offers.findFirst({ where: eq(schema.offers.id, order.offerId) });
     const item = offer && (await db().query.items.findFirst({ where: eq(schema.items.id, offer.itemId) }));
+    // Internal references stay internal.
+    const shown = { ...order, stripePaymentIntent: undefined, buyerEmailHash: undefined };
     return Response.json(
       jsonSafe({
-        ...order,
+        ...shown,
         events: order.events.map((e) => ({ ...e, url: e.sig ? cluster().explorerTx(e.sig) : null })),
         item: item ? { title: item.title, photo: item.photos[0], asset: order.asset } : null,
         explorer: order.txSig ? cluster().explorerTx(order.txSig) : null,

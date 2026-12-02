@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
 import { BuyButton } from "@/components/BuyButton";
+import { CardButton } from "@/components/CardButton";
 import { Hallmark } from "@/components/Hallmark";
 import { ResalePanel } from "@/components/ResalePanel";
 import { offerForAsset } from "@/lib/actions";
@@ -93,6 +94,7 @@ async function ItemRecord({ params }: { params: Promise<{ asset: string }> }) {
                 <p className="display text-3xl">{formatUsdc(offer.priceUsdc)}</p>
               </div>
               <BuyButton offerId={offer.id} label={`Buy for ${formatUsdc(offer.priceUsdc)} USDC`} />
+              {offer.kind === "primary" && <CardButton offerId={offer.id} />}
               <p className="text-sm text-[var(--ink-soft)]">
                 One signature: USDC to the seller, a 1% fee to the network, the NFT to you.{" "}
                 <a className="link" href={`https://dial.to/?action=solana-action:${encodeURIComponent(appUrl(`/api/actions/item/${v.asset}`))}&cluster=${cluster().name}`} target="_blank" rel="noreferrer">
