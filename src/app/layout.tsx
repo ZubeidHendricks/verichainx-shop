@@ -35,8 +35,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 <span className="display text-xl">VeriChainX</span>
                 {cluster === "devnet" && <span className="eyebrow rounded-full bg-[var(--brass-soft)] px-2 py-0.5 !text-[0.625rem] !text-[var(--brass)]">devnet</span>}
               </Link>
-              <nav className="flex items-center gap-1 text-sm sm:gap-5">
+              <nav className="flex items-center gap-2.5 whitespace-nowrap text-sm sm:gap-5">
                 <Link href="/" className="hidden sm:inline">Shop</Link>
+                <Link href="/check">
+                  <span className="sm:hidden">Check</span>
+                  <span className="hidden sm:inline">Scam check</span>
+                </Link>
                 <Link href="/developers" className="hidden sm:inline">Developers</Link>
                 <Link href="/mine">My items</Link>
                 <Link href="/merchant">Sell</Link>
