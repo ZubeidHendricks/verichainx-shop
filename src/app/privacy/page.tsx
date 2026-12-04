@@ -41,8 +41,9 @@ export default function PrivacyPage() {
           to give you the result and are not stored.
         </Item>
         <Item name="Shop together">
-          To start or join a party you create an account with your email, a password and a display name. We store your account, the parties you are in, the shared cart,
-          votes and the chat messages, so everyone in the party sees the same thing. The other people in a party see your display name, your cart items and your messages.
+          To start or join a party you create an account with your email, a password and a display name. We store your account, the parties you are in, the shared cart
+          and votes, so everyone in the party sees the same thing. Chat messages are passed live to the people in the party and are not saved. The other people in a party
+          see your display name, your cart items and your messages.
         </Item>
         <Item name="Paying friends back">
           The PayPal, Venmo, Cash App or other handles you enter to be paid back are kept on your phone and shared only with the people in the party you choose to show them
@@ -82,7 +83,7 @@ export default function PrivacyPage() {
 
       <Section title="How long we keep it">
         <p>
-          Scam check content isn&apos;t kept. Shop together accounts, parties and chats are kept until you delete them or ask us to. Order and payment records are kept as
+          Scam check content isn&apos;t kept. Shop together accounts and parties are kept until you delete them or ask us to. Order and payment records are kept as
           long as the law requires for accounting and to handle refunds and disputes.
         </p>
       </Section>
