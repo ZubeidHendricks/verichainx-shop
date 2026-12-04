@@ -184,7 +184,14 @@ extension XCTestCase {
         typePassword(app, app.secureTextFields["Password (8 characters or more)"], password)
         app.buttons["Create account"].tap()
         dismissSavePassword(app)
-        XCTAssertTrue(app.textFields["What are you shopping for?"].waitForExistence(timeout: 10), "Signed up and reached the lobby")
+        let lobby = app.textFields["What are you shopping for?"]
+        XCTAssertTrue(lobby.waitForExistence(timeout: 10), "Signed up and reached the lobby")
+        // iOS's "Save Password?" sheet sometimes arrives late, over the lobby; wait it out.
+        let deadline = Date().addingTimeInterval(10)
+        while !lobby.isHittable, Date() < deadline {
+            let notNow = app.buttons["Not Now"].firstMatch
+            if notNow.exists { notNow.tap() } else { _ = notNow.waitForExistence(timeout: 0.5) }
+        }
         return app
     }
 }
@@ -359,6 +366,11 @@ final class Friend: @unchecked Sendable {
 
     private func call(_ method: String, _ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
         try await Self.raw(server, method, path, body, token: token)
+    }
+
+    /// Whether these details still sign in (false once the account is deleted).
+    static func canSignIn(server: URL, email: String, password: String) async -> Bool {
+        (try? await raw(server, "POST", "auth/login", ["email": email, "password": password], token: nil))?["token"] != nil
     }
 
     private static func raw(_ server: URL, _ method: String, _ path: String, _ body: [String: Any]?, token: String?) async throws -> [String: Any] {

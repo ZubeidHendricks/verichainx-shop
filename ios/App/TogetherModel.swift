@@ -54,6 +54,27 @@ final class TogetherSession {
         }
     }
 
+    /// Deletes the account on the server, then signs out. Returns false and sets `error` if it failed.
+    func deleteAccount() async -> Bool {
+        guard let token else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            try await HBClient.deleteAccount(token: token)
+        } catch let e as APIError {
+            error = e.message
+            return false
+        } catch is HBUnauthorized {
+            // The account is already gone or the session expired: nothing left to delete here.
+        } catch {
+            self.error = "The account couldn't be deleted. Please try again."
+            return false
+        }
+        Blocked.clear()
+        signOut()
+        return true
+    }
+
     func signOut() {
         HBTokenStore.save(nil)
         token = nil
@@ -229,6 +250,7 @@ final class PartyModel {
                 product = HBProduct(id: pid, title: title, price: meta?["productPrice"] as? Double ?? 0,
                                     currency: nil, images: (meta?["productImage"] as? String).map { [$0] })
             }
+            if let sender, Blocked.contains(sender) { return }
             let line = ChatLine(id: m["id"] as? String ?? UUID().uuidString, sender: m["senderName"] as? String ?? "Someone",
                                 senderID: m["senderId"] as? String ?? userID, text: text, product: product, mine: false)
             if !chat.contains(where: { $0.id == line.id }) { chat.append(line) }
@@ -323,6 +345,29 @@ final class PartyModel {
         socket?.send("chat_message", ["message": message, "sessionId": cartID])
         chat.append(ChatLine(id: id, sender: me.displayName, senderID: me.id, text: message["content"] as! String,
                              product: product, mine: true))
+    }
+
+    // MARK: Report and block
+
+    /// Sends a message to HeyBuddy for review.
+    func report(_ line: ChatLine) async -> Bool {
+        guard !isDemo else { return true }
+        do {
+            try await HBClient.report(user: line.senderID, cart: cartID, messageID: line.id, content: line.text, blocked: false, token: token)
+            return true
+        } catch {
+            self.error = "The report couldn't be sent. Check your connection and try again."
+            return false
+        }
+    }
+
+    /// Hides everything from this person on this phone, and tells HeyBuddy they were blocked.
+    func block(_ line: ChatLine) async {
+        guard let id = line.senderID else { return }
+        Blocked.add(id)
+        chat.removeAll { $0.senderID == id }
+        guard !isDemo else { return }
+        try? await HBClient.report(user: id, cart: cartID, messageID: line.id, content: line.text, blocked: true, token: token)
     }
 
     // MARK: Split the bill
@@ -526,3 +571,12 @@ extension PartyModel {
     }
 }
 #endif
+
+/// People this shopper has blocked in party chat, kept on the phone.
+enum Blocked {
+    private static let key = "hb.blocked"
+    static func contains(_ id: String) -> Bool { all.contains(id) }
+    static func add(_ id: String) { UserDefaults.standard.set(Array(all.union([id])), forKey: key) }
+    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+    private static var all: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+}

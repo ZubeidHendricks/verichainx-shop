@@ -109,6 +109,7 @@ private struct HBSignInView: View {
 
 private struct LobbyView: View {
     let session: TogetherSession
+    @State private var deleting = false
     @State private var partyName = ""
     @State private var code = ""
 
@@ -168,10 +169,13 @@ private struct LobbyView: View {
         .toolbar {
             Menu {
                 Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { session.signOut() }
+                Button("Delete account…", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { deleting = true }
             } label: {
                 Image(systemName: "person.crop.circle")
             }
+            .accessibilityLabel("Account")
         }
+        .deleteAccountDialog(isPresented: $deleting, session: session)
     }
 }
 
@@ -184,6 +188,9 @@ private struct PartyView: View {
     @State private var picking = false
     @State private var splitting = UserDefaults.standard.bool(forKey: "openSplit")
     @State private var message = ""
+    @State private var deleting = false
+    @State private var blocking: ChatLine?
+    @State private var reported = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -211,6 +218,7 @@ private struct PartyView: View {
                     model.close()
                     session.signOut()
                 }
+                Button("Delete account…", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { deleting = true }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -219,6 +227,21 @@ private struct PartyView: View {
         .sheet(isPresented: $splitting) { SplitBillView(model: model) }
         .task { await model.open() }
         .onDisappear { model.close() }
+        .deleteAccountDialog(isPresented: $deleting, session: session)
+        .confirmationDialog("Block \(blocking?.sender ?? "this person")?", isPresented: Binding(get: { blocking != nil }, set: { if !$0 { blocking = nil } }),
+                            titleVisibility: .visible) {
+            Button("Block", role: .destructive) {
+                if let line = blocking { Task { await model.block(line) } }
+                blocking = nil
+            }
+        } message: {
+            Text("You won't see their messages on this phone, and we'll let HeyBuddy know so we can review it.")
+        }
+        .alert("Thanks for reporting", isPresented: $reported) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("We review every report within 24 hours and remove anyone who breaks the rules. You can also block them from the same menu.")
+        }
         .onChange(of: model.unauthorized) { _, bad in if bad { session.signOut() } }
     }
 
@@ -360,7 +383,11 @@ private struct PartyView: View {
                             .frame(maxWidth: .infinity).multilineTextAlignment(.center).padding(.top, 30)
                     }
                     ForEach(model.chat) { line in
-                        ChatBubble(line: line) { p in Task { await model.add(p) } }.id(line.id)
+                        ChatBubble(line: line,
+                                   add: { p in Task { await model.add(p) } },
+                                   report: { Task { reported = await model.report(line) } },
+                                   block: { blocking = line })
+                            .id(line.id)
                     }
                 }
                 .padding()
@@ -434,6 +461,8 @@ private struct CartRow: View {
 private struct ChatBubble: View {
     let line: ChatLine
     let add: (HBProduct) -> Void
+    let report: () -> Void
+    let block: () -> Void
 
     var body: some View {
         VStack(alignment: line.mine ? .trailing : .leading, spacing: 3) {
@@ -459,6 +488,38 @@ private struct ChatBubble: View {
             .background(line.mine ? Theme.ink : Theme.sheet, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .frame(maxWidth: .infinity, alignment: line.mine ? .trailing : .leading)
+        .contextMenu {
+            // Long-press someone else's message to report it or block them.
+            if !line.mine, line.senderID != nil {
+                Button("Report message", systemImage: "flag", action: report)
+                Button("Block \(line.sender)", systemImage: "hand.raised", role: .destructive, action: block)
+            }
+        }
+    }
+}
+
+// Asks before deleting the Shop together account, then deletes it and signs out.
+private struct DeleteAccountDialog: ViewModifier {
+    @Binding var isPresented: Bool
+    let session: TogetherSession
+    var before: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content.alert("Delete your account?", isPresented: $isPresented) {
+            Button("Delete account", role: .destructive) {
+                before()
+                Task { _ = await session.deleteAccount() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes your Shop together account, email and name. Parties you were in keep their items under \"Deleted user\". Your HeyBuddy Plus subscription is billed by Apple: cancel it in Settings > Apple Account > Subscriptions.")
+        }
+    }
+}
+
+extension View {
+    fileprivate func deleteAccountDialog(isPresented: Binding<Bool>, session: TogetherSession, before: @escaping () -> Void = {}) -> some View {
+        modifier(DeleteAccountDialog(isPresented: isPresented, session: session, before: before))
     }
 }
 

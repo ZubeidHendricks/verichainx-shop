@@ -257,6 +257,24 @@ enum HBClient {
         try await call("GET", "auth/me", token: token, wrapped: false)
     }
 
+    private struct Deleted: Decodable { let deleted: Bool }
+    private struct Created: Decodable { let id: String }
+
+    // Deletes the account and the personal data tied to it (App Store guideline 5.1.1(v)).
+    static func deleteAccount(token: String) async throws {
+        let _: Deleted = try await call("DELETE", "users/me", token: token, wrapped: false)
+    }
+
+    // Sends a chat message, or the fact someone was blocked, to HeyBuddy for review. Chat isn't
+    // stored on the server, so the report carries its own copy of the message.
+    static func report(user: String?, cart: String, messageID: String?, content: String?, blocked: Bool, token: String) async throws {
+        var body: [String: Any] = ["sharedCartId": cart, "reason": blocked ? "blocked" : "reported", "blocked": blocked]
+        if let user { body["reportedUserId"] = user }
+        if let messageID { body["messageId"] = messageID }
+        if let content { body["content"] = content }
+        let _: Created = try await call("POST", "reports", body: body, token: token, wrapped: false)
+    }
+
     private struct VendorList: Decodable { let vendors: [HBVendor] }
 
     static func firstVendor(token: String) async throws -> HBVendor {
