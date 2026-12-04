@@ -53,7 +53,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <footer className="border-t border-[var(--rule)]">
             <div className="mx-auto max-w-6xl px-4 py-6 text-sm text-[var(--ink-soft)] flex flex-wrap gap-x-6 gap-y-2 justify-between">
               <span>Payments in USDC settle with the ownership NFT in one Solana transaction.</span>
-              <span className="mono">/.well-known/vcx-agent.json</span>
+              <span className="flex gap-4">
+                <Link href="/support">Support</Link>
+                <Link href="/privacy">Privacy</Link>
+                <span className="mono">/.well-known/vcx-agent.json</span>
+              </span>
             </div>
           </footer>
         </Providers>
