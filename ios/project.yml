@@ -17,7 +17,7 @@ settings:
     CLANG_ENABLE_MODULES: YES
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "7"
+    CURRENT_PROJECT_VERSION: "8"
     TARGETED_DEVICE_FAMILY: "1"
     # The live site; override per run with the VCX_BASE_URL environment variable.
     VCX_BASE_URL: https://verichainx-shop.vercel.app
@@ -64,6 +64,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.verichainx.app
             CFBundleURLSchemes: [heybuddy]
+        # Stripe's card form offers to scan a card with the camera.
+        NSCameraUsageDescription: HeyBuddy uses the camera only when you choose to scan a card to fill in your card details.
         # Lets a debug build reach a dev server on this Mac (localhost); doesn't relax HTTPS anywhere else.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
