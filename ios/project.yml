@@ -103,7 +103,11 @@ targets:
   VeriChainXUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources:
+      - UITests
+      # The local App Store configuration, loaded by the paywall test's StoreKit test session.
+      - path: StoreKit
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.verichainx.app.uitests
@@ -123,6 +127,8 @@ schemes:
         VeriChainX: all
     run:
       config: Debug
+      # Local App Store stand-in for the HeyBuddy Plus subscriptions: no real purchases.
+      storeKitConfiguration: ../StoreKit/HeyBuddy.storekit
     test:
       config: Debug
       targets: [VeriChainXUITests]

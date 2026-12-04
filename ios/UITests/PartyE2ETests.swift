@@ -26,7 +26,7 @@ final class PartyE2ETests: XCTestCase {
         let app = await XCUIApplication()
         await MainActor.run {
             app.launchEnvironment["HB_BASE_URL"] = server.absoluteString
-            app.launchArguments += ["-hbReset", "YES", "-partyPane", "0", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            app.launchArguments += ["-hbUnlocked", "YES", "-hbReset", "YES", "-partyPane", "0", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
             app.launch()
             app.tabBars.buttons["Shop together"].tap()
             XCTAssertTrue(app.staticTexts["HeyBuddy"].firstMatch.waitForExistence(timeout: 5) || app.otherElements["HeyBuddy"].exists,
@@ -176,7 +176,7 @@ extension XCTestCase {
     @MainActor func launchAndSignUp(server: URL, name: String, email: String, password: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["HB_BASE_URL"] = server.absoluteString
-        app.launchArguments += ["-hbReset", "YES", "-partyPane", "0", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments += ["-hbUnlocked", "YES", "-hbReset", "YES", "-partyPane", "0", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         app.tabBars.buttons["Shop together"].tap()
         type(app.textFields["Your name"], name)
