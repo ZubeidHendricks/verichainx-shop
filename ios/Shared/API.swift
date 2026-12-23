@@ -3,6 +3,8 @@ import UIKit
 
 struct APIError: LocalizedError {
     let message: String
+    // The server refused because a usage limit was reached (HTTP 402).
+    var limitReached = false
     var errorDescription: String? { message }
 }
 
@@ -54,9 +56,15 @@ enum API {
 
     // MARK: Plumbing
 
-    private struct ErrorBody: Decodable { let error: String }
+    private struct ErrorBody: Decodable {
+        let error: String
+        let code: String?
+    }
 
-    static func send<T: Decodable>(_ req: URLRequest) async throws -> T {
+    static func send<T: Decodable>(_ request: URLRequest) async throws -> T {
+        var req = request
+        // AI searches and screenshot checks count against this iPhone's plan.
+        if req.url?.host() == baseURL.host() { Plan.sign(&req) }
         let data: Data
         let response: URLResponse
         do {
@@ -66,7 +74,13 @@ enum API {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            if let e = try? JSONDecoder().decode(ErrorBody.self, from: data) { throw APIError(message: e.error) }
+            if let e = try? JSONDecoder().decode(ErrorBody.self, from: data) {
+                if e.code == "limit_reached" {
+                    await MainActor.run { NotificationCenter.default.post(name: .hbLimitReached, object: e.error) }
+                    throw APIError(message: e.error, limitReached: true)
+                }
+                throw APIError(message: e.error)
+            }
             throw APIError(message: "Something went wrong (\(status)). Try again.")
         }
         do {

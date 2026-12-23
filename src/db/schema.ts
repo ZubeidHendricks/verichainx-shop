@@ -10,6 +10,7 @@ import {
   numeric,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -311,3 +312,14 @@ export const apiTopups = pgTable("api_topups", {
   status: text("status").notNull().default("pending"),
   createdAt: createdAt(),
 });
+
+// AI usage limits (src/lib/limits). One row per who × what × period: `subject` is "plus:<Apple original
+// transaction id>", "device:<id>" or "ip:<address>"; `period` is e.g. "2026-12", "2026-W51", "2026-12-18"
+// or "trial". The row is incremented only while under the limit, so the count never passes it.
+export const usageCounters = pgTable("usage_counters", {
+  subject: text("subject").notNull(),
+  kind: text("kind").notNull(),
+  period: text("period").notNull(),
+  count: integer("count").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.subject, t.kind, t.period] })]);

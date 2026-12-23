@@ -1,4 +1,5 @@
 import { clientIp, errorResponse, HttpError, rateLimit } from "@/lib/http";
+import { consume, identify } from "@/lib/limits/quota";
 import { checkChat, MAX_SCREENSHOTS, MAX_TEXT } from "@/lib/scam/check";
 
 export const maxDuration = 120;
@@ -21,7 +22,18 @@ export async function POST(req: Request) {
     }
     if (!text && !files.length) throw new HttpError("Paste the messages or add a screenshot");
     const screenshots = await Promise.all(files.map(async (f) => Buffer.from(await f.arrayBuffer())));
-    const result = await checkChat({ text, screenshots });
+    // Reading screenshots is an AI call, so it counts against the asker's limit. Text alone uses only
+    // fixed rules and isn't counted.
+    const grant = screenshots.length ? await consume(await identify(req), "scam_photo") : null;
+    let result: Awaited<ReturnType<typeof checkChat>>;
+    try {
+      result = await checkChat({ text, screenshots });
+    } catch (err) {
+      await grant?.release();
+      throw err;
+    }
+    // The model couldn't read them and the rules ran alone: not counted.
+    if (result.fallbackUsed) await grant?.release();
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return errorResponse(err);

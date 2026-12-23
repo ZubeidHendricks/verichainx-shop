@@ -109,6 +109,7 @@ private struct HBSignInView: View {
 
 private struct LobbyView: View {
     let session: TogetherSession
+    @Environment(Subscription.self) private var subscription
     @State private var deleting = false
     @State private var partyName = ""
     @State private var code = ""
@@ -122,13 +123,17 @@ private struct LobbyView: View {
                 Card {
                     Label("Start a party", systemImage: "party.popper")
                         .font(.headline)
-                    Text("You'll get a code to send your friends.")
+                    Text(subscription.state == .subscribed ? "You'll get a code to send your friends." : "You'll get a code to send your friends. Hosting is part of HeyBuddy Plus; joining is free.")
                         .font(.footnote)
                         .foregroundStyle(Theme.inkSoft)
                     TextField("What are you shopping for?", text: $partyName)
                         .padding(12)
                         .background(Theme.vellum, in: RoundedRectangle(cornerRadius: 10))
                     Button {
+                        guard subscription.state == .subscribed else {
+                            NotificationCenter.default.post(name: .hbShowPlus, object: "Hosting a party is part of HeyBuddy Plus. Joining a friend's party is free.")
+                            return
+                        }
                         let name = partyName.trimmingCharacters(in: .whitespaces)
                         Task { await session.startParty(named: name.isEmpty ? "\(session.user?.displayName ?? "My")'s party" : name) }
                     } label: {

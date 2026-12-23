@@ -43,6 +43,7 @@ final class ShopModel {
 }
 
 struct ShopView: View {
+    @Environment(Subscription.self) private var subscription
     @State private var model = ShopModel()
     @State private var selected: ShopItem?
     @FocusState private var typing: Bool
@@ -102,8 +103,15 @@ struct ShopView: View {
                 }
             }
             .toolbar {
+                if subscription.state != .subscribed {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Get Plus", systemImage: "sparkles") { NotificationCenter.default.post(name: .hbShowPlus, object: nil) }
+                    }
+                }
                 if model.result != nil {
-                    Button("New search", systemImage: "square.and.pencil") { model.reset() }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New search", systemImage: "square.and.pencil") { model.reset() }
+                    }
                 }
             }
             .safeAreaInset(edge: .bottom) { composer }

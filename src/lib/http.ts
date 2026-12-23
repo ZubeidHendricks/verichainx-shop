@@ -20,7 +20,9 @@ export function errorResponse(err: unknown, headers?: HeadersInit) {
     return Response.json({ error: "Refused: transaction does not match the settlement template" }, { status: 409, headers });
   }
   if (typeof status === "number" && status >= 400 && status < 500) {
-    return Response.json({ error: (err as Error).message }, { status, headers });
+    // Extra machine-readable fields, e.g. a usage limit's code and reset time.
+    const details = (err as { details?: Record<string, unknown> }).details;
+    return Response.json({ error: (err as Error).message, ...details }, { status, headers });
   }
   console.error(err);
   return Response.json({ error: "Something went wrong. Try again." }, { status: 500, headers });
