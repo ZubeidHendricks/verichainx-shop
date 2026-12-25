@@ -35,7 +35,7 @@ struct VeriChainXApp: App {
 
     private var tabs: some View {
         TabView(selection: $tab) {
-            Tab("Shop", systemImage: "bag", value: "shop") { ShopView() }
+            Tab("Shop", systemImage: "bag", value: "shop") { ShopView(openTab: { tab = $0 }) }
             Tab("Shop together", systemImage: "person.2", value: "together") { TogetherView() }
             Tab("Scam check", systemImage: "checkmark.shield", value: "check") { CheckView() }
         }

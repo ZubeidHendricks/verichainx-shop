@@ -54,6 +54,14 @@ enum API {
         return try await send(req)
     }
 
+    // MARK: Usage limits
+
+    static func usage() async throws -> Usage {
+        var req = URLRequest(url: baseURL.appending(path: "api/usage"))
+        req.timeoutInterval = 15
+        return try await send(req)
+    }
+
     // MARK: Plumbing
 
     private struct ErrorBody: Decodable {
@@ -88,6 +96,26 @@ enum API {
         } catch {
             throw APIError(message: "HeyBuddy sent an answer this version of the app can't read. Update the app and try again.")
         }
+    }
+}
+
+// This iPhone's plan and how much of the search limit is used (GET /api/usage).
+struct Usage: Decodable {
+    struct Limit: Decodable {
+        let used: Int
+        let limit: Int
+        let per: String
+    }
+
+    let plan: String
+    let search: Limit
+
+    // "3 free searches left", or with Plus "24 searches left this month".
+    var searchesLeft: String {
+        let n = max(search.limit - search.used, 0)
+        let free = plan.hasPrefix("plus") ? "" : "free "
+        let when = search.per == "trial" ? "" : search.per == "day" ? " today" : " this \(search.per)"
+        return "\(n) \(free)\(n == 1 ? "search" : "searches") left\(when)"
     }
 }
 

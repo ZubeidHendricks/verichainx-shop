@@ -9,6 +9,8 @@ final class ShopModel {
     var result: ShopResult?
     // The shopper's message while the agent is answering, so it shows straight away.
     var pending: String?
+    // What's left of the search limit, counted by the server; nil when it can't say.
+    var searchesLeft: String?
 
     var turns: [Turn] {
         var t = result?.conversation ?? []
@@ -33,6 +35,11 @@ final class ShopModel {
             self.error = error.localizedDescription
             input = text
         }
+        await loadUsage()
+    }
+
+    func loadUsage() async {
+        searchesLeft = (try? await API.usage())?.searchesLeft
     }
 
     func reset() {
@@ -48,14 +55,19 @@ struct ShopView: View {
     @State private var selected: ShopItem?
     @FocusState private var typing: Bool
 
-    private let examples = ["Handmade leather wallet", "Kente scarf under $80", "Running shoes, size 10"]
+    var openTab: (String) -> Void = { _ in }
 
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if model.turns.isEmpty { intro }
+                        if model.turns.isEmpty {
+                            ShopHome(searchesLeft: model.searchesLeft, fill: { ask in
+                                model.input = ask
+                                typing = true
+                            }, openTab: openTab)
+                        }
                         ForEach(Array(model.turns.enumerated()), id: \.offset) { i, turn in
                             Bubble(turn: turn).id("turn-\(i)")
                         }
@@ -116,6 +128,8 @@ struct ShopView: View {
             }
             .safeAreaInset(edge: .bottom) { composer }
             .sheet(item: $selected) { ItemDetailView(item: $0) }
+            // On opening, and again when Plus starts or ends.
+            .task(id: subscription.state) { await model.loadUsage() }
         }
         #if DEBUG
         // `-autoShop "<request>"` sends a request on launch and `-autoOpenItem YES` opens the first result,
@@ -136,21 +150,6 @@ struct ShopView: View {
             }
         }
         #endif
-    }
-
-    private var intro: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("VERICHAINX AGENTIC SHOPPING", systemImage: "checkmark.seal.fill")
-                .font(.caption.weight(.bold))
-                .tracking(1.2)
-                .foregroundStyle(Theme.brass)
-            Text("Tell the agent what you want.")
-                .font(.largeTitle.weight(.bold))
-            Text("It asks what it needs, then searches verified makers and real stores. Every result is checked for authenticity, the seller and delivery before you see it.")
-                .foregroundStyle(Theme.inkSoft)
-            FlowChips(options: examples) { example in Task { await model.send(example) } }
-                .padding(.top, 4)
-        }
     }
 
     private func results(_ items: [ShopItem]) -> some View {
@@ -182,6 +181,7 @@ struct ShopView: View {
             .tint(Theme.ink)
             .disabled(model.busy || model.input.trimmingCharacters(in: .whitespaces).count < 2)
             .accessibilityLabel("Send")
+            .accessibilityIdentifier("sendSearch")
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
