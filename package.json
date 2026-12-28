@@ -44,7 +44,7 @@
     "bs58": "^6.0.0",
     "drizzle-orm": "^0.45.4",
     "mcp-handler": "^2.3.0",
-    "next": "16.4.3",
+    "next": "16.5.3",
     "postgres": "^3.4.9",
     "qrcode": "^1.5.4",
     "react": "19.3.0",
@@ -64,10 +64,15 @@
     "dotenv": "^18.0.9",
     "drizzle-kit": "^0.31.11",
     "eslint": "^9",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "16.5.3",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
     "typescript": "^5",
     "vitest": "^5.0.5"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "^4.6.7"
+    }
   }
 }
